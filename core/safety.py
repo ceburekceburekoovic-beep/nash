@@ -3,9 +3,13 @@ from __future__ import annotations
 from copy import deepcopy
 from dataclasses import dataclass, field
 from threading import Event, RLock
-from typing import Any, Callable, Mapping
+from typing import Any, Callable
 from uuid import uuid4
+import logging
 import math
+
+
+logger = logging.getLogger(__name__)
 
 
 _ALLOWED_ACTIONS = frozenset({
@@ -168,31 +172,34 @@ class SafetyGate:
             if reason is not None:
                 return self._decision(False, reason, proposal, active_app_id), None
 
-            self._active_executions[proposal.action_id] = cancel_event
+            execution_id = str(uuid4())
+            self._active_executions[execution_id] = cancel_event
             context = ActionExecutionContext(proposal, cancel_event)
 
         try:
             context.raise_if_cancelled()
             result = executor(context)
-            if context.cancelled:
+            with self._lock:
+                if context.cancelled or self._paused:
+                    return self._decision(
+                        False, "cancelled_during_execution", proposal, active_app_id
+                    ), None
                 return self._decision(
-                    False, "cancelled_during_execution", proposal, active_app_id
-                ), None
-            return self._decision(
-                True, "executed", proposal, active_app_id
-            ), result
+                    True, "executed", proposal, active_app_id
+                ), result
         except ActionCancelled:
             return self._decision(
                 False, "cancelled_during_execution", proposal, active_app_id
             ), None
         except Exception:
-            # Do not silently report an action as successful after executor failure.
+            # Keep the action ID in diagnostics without exposing exception text to UI.
+            logger.exception("Action executor failed (action_id=%s)", proposal.action_id)
             return self._decision(
                 False, "execution_failed", proposal, active_app_id
             ), None
         finally:
             with self._lock:
-                self._active_executions.pop(proposal.action_id, None)
+                self._active_executions.pop(execution_id, None)
 
     @staticmethod
     def _decision(
