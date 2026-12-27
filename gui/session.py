@@ -11,7 +11,7 @@ from shiboken6 import isValid
 
 from core.coordinator import NashCoordinator
 from core.event_bus import Event
-from core.safety import ActionExecutionContext, ActionProposal, ActionRejected
+from core.safety import ActionCancelled, ActionExecutionContext, ActionProposal, ActionRejected
 from .apps.context import ApplicationContext
 from .apps.notes import NotesDocument
 from .apps.tic_tac_toe import TicTacToeGame
