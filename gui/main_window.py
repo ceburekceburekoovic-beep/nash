@@ -187,9 +187,12 @@ class NashMainWindow(QMainWindow):
         self.queue_status.setObjectName("muted")
         self.tick_status = QLabel("Тики: 0")
         self.tick_status.setObjectName("muted")
+        self.drop_status = QLabel("Пропуски: 0")
+        self.drop_status.setObjectName("muted")
         layout.addWidget(self.active_status)
         layout.addWidget(self.queue_status)
         layout.addWidget(self.tick_status)
+        layout.addWidget(self.drop_status)
 
         self.power_button = QPushButton("OFF")
         self.power_button.setObjectName("powerOff")
@@ -242,10 +245,16 @@ class NashMainWindow(QMainWindow):
         app_id = self.session.active_app_id
         self.active_status.setText(f"Приложение: {app_id or 'нет'}")
         self.queue_status.setText(f"Очередь: {self.session.coordinator.queued_count}")
+        self.drop_status.setText(
+            f"Пропуски: {self.session.coordinator.dropped_tick_count}"
+        )
 
     def _refresh_tick(self, tick_index: int) -> None:
         self.tick_status.setText(f"Тики: {tick_index}")
         self.queue_status.setText(f"Очередь: {self.session.coordinator.queued_count}")
+        self.drop_status.setText(
+            f"Пропуски: {self.session.coordinator.dropped_tick_count}"
+        )
 
     def _show_event(self, event: object) -> None:
         event_type = getattr(event, "type", "event")
