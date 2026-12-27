@@ -31,7 +31,7 @@ class ActionProposal:
     def __post_init__(self) -> None:
         if not isinstance(self.app_id, str) or not self.app_id.strip():
             raise ValueError("app_id is required")
-        if self.action_type not in _ALLOWED_ACTIONS:
+        if not isinstance(self.action_type, str) or self.action_type not in _ALLOWED_ACTIONS:
             raise ValueError(f"Unsupported action_type: {self.action_type!r}")
         if not isinstance(self.payload, dict):
             raise TypeError("payload must be a dictionary")
@@ -101,6 +101,7 @@ class SafetyGate:
         if not isinstance(proposal, ActionProposal):
             raise TypeError("proposal must be an ActionProposal")
 
+        proposal = self._snapshot_proposal(proposal)
         with self._lock:
             if self._paused:
                 return SafetyDecision(False, "system_paused", proposal.action_id)
@@ -131,6 +132,7 @@ class SafetyGate:
         if not isinstance(proposal, ActionProposal):
             raise TypeError("proposal must be an ActionProposal")
 
+        proposal = self._snapshot_proposal(proposal)
         with self._lock:
             if self._paused:
                 return (
@@ -161,9 +163,9 @@ class SafetyGate:
                 return "coordinate_out_of_bounds_or_invalid"
             if not self._valid_coordinate(payload.get("y"), self._height):
                 return "coordinate_out_of_bounds_or_invalid"
-            if action_type == "click" and payload.get("button", "left") not in {
+            if action_type == "click" and payload.get("button", "left") not in (
                 "left", "middle", "right"
-            }:
+            ):
                 return "invalid_mouse_button"
 
         elif action_type in {"key_press", "key_release"}:
@@ -183,6 +185,21 @@ class SafetyGate:
                 return "invalid_text_input"
 
         return None
+
+    @staticmethod
+    def _snapshot_proposal(proposal: ActionProposal) -> ActionProposal:
+        """Freeze the data observed by this authorization/execution attempt."""
+        try:
+            payload = deepcopy(proposal.payload)
+        except Exception as error:
+            raise TypeError("proposal payload must remain copyable") from error
+        return ActionProposal(
+            app_id=proposal.app_id,
+            action_type=proposal.action_type,
+            payload=payload,
+            action_id=proposal.action_id,
+            skill_id=proposal.skill_id,
+        )
 
     @staticmethod
     def _finite_number(value: Any) -> bool:
