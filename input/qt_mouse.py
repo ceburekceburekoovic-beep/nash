@@ -7,6 +7,7 @@ inside the Qt application with QApplication.sendEvent().
 from __future__ import annotations
 
 import weakref
+from collections.abc import Callable
 from typing import Final
 
 from PySide6.QtCore import QCoreApplication, QEvent, QPoint, QPointF, QThread, Qt
@@ -49,6 +50,9 @@ class QtVirtualMouseAdapter:
         self._last_projected_pos: tuple[int, int] | None = None
         self._grab_generation = 0
         self._grab_lost = False
+        self._grab_destroyed_slots: list[
+            tuple[weakref.ReferenceType[QWidget], Callable[..., None]]
+        ] = []
 
     @property
     def state(self) -> VirtualMouseState:
@@ -190,13 +194,17 @@ class QtVirtualMouseAdapter:
         self._grab_root = weakref.ref(root)
         self._grab_target = weakref.ref(target)
         self._grab_lost = False
-        root.destroyed.connect(
+        root_slot = (
             lambda *_args, token=generation: self._on_grab_widget_destroyed(token)
         )
+        root.destroyed.connect(root_slot)
+        self._grab_destroyed_slots.append((weakref.ref(root), root_slot))
         if target is not root:
-            target.destroyed.connect(
+            target_slot = (
                 lambda *_args, token=generation: self._on_grab_widget_destroyed(token)
             )
+            target.destroyed.connect(target_slot)
+            self._grab_destroyed_slots.append((weakref.ref(target), target_slot))
 
     def _on_grab_widget_destroyed(self, generation: int) -> None:
         if generation != self._grab_generation:
@@ -204,9 +212,7 @@ class QtVirtualMouseAdapter:
         if self._state.pressed_buttons:
             self._state.release_all_buttons()
             self._grab_lost = True
-        self._grab_root = None
-        self._grab_target = None
-        self._last_projected_pos = None
+        self._clear_grab()
 
     def _invalidate_lost_grab(self) -> None:
         self._state.release_all_buttons()
@@ -214,6 +220,11 @@ class QtVirtualMouseAdapter:
         self._grab_lost = True
 
     def _raise_if_grab_lost(self) -> None:
+        """Raise the one-shot grab-loss result, then clear its pending flag.
+
+        The first public operation after capture loss receives a
+        grab_target_lost error. Later operations may start a fresh gesture.
+        """
         if self._grab_lost:
             self._grab_lost = False
             raise VirtualMouseError(
@@ -268,6 +279,17 @@ class QtVirtualMouseAdapter:
 
     def _clear_grab(self) -> None:
         self._grab_generation += 1
+        for widget_ref, slot in self._grab_destroyed_slots:
+            widget = widget_ref()
+            if widget is None or not isValid(widget):
+                continue
+            try:
+                widget.destroyed.disconnect(slot)
+            except (RuntimeError, TypeError):
+                # The QObject may be midway through destruction or already
+                # disconnected by Qt; clearing our references is still safe.
+                pass
+        self._grab_destroyed_slots.clear()
         self._grab_root = None
         self._grab_target = None
         self._last_projected_pos = None
