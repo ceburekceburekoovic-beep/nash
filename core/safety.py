@@ -14,6 +14,7 @@ logger = logging.getLogger(__name__)
 
 _ALLOWED_ACTIONS = frozenset({
     "click", "move", "key_press", "key_release", "scroll", "text_input",
+    "app_action",
 })
 
 
@@ -77,6 +78,10 @@ class ActionExecutionContext:
 
 class ActionCancelled(Exception):
     """Raised by an executor when OFF cancels its in-progress action."""
+
+
+class ActionRejected(Exception):
+    """Raised when an authorized app command cannot be applied to current state."""
 
 
 ActionExecutor = Callable[[ActionExecutionContext], Any]
@@ -221,6 +226,10 @@ class SafetyGate:
             return self._decision(
                 False, "cancelled_during_execution", proposal, active_app_id
             ), None
+        except ActionRejected:
+            return self._decision(
+                False, "application_action_rejected", proposal, active_app_id
+            ), None
         except Exception as error:
             # Expose only the exception class to the event journal, never its
             # message, which may contain user data or implementation details.
@@ -291,6 +300,16 @@ class SafetyGate:
             text = payload.get("text")
             if not isinstance(text, str) or len(text) > 4096:
                 return "invalid_text_input"
+
+        elif action_type == "app_action":
+            command = payload.get("command")
+            if (
+                not isinstance(command, str)
+                or not command
+                or len(command) > 64
+                or command != command.strip()
+            ):
+                return "invalid_app_command"
 
         return None
 
