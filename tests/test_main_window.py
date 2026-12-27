@@ -103,7 +103,7 @@ class MainWindowTests(unittest.TestCase):
         self.assertEqual(session.active_app_id, "chess")
         for window in (user_window, nash_window):
             self.assertEqual(window.active_app_label.text(), "Шахматы")
-            self.assertIn("Шахматы", window.workspace_placeholder.text())
+            self.assertIn("Шахматы", window._workspace_widget.text())
             self.assertEqual(
                 window.app_list.currentItem().data(Qt.ItemDataRole.UserRole),
                 "chess",
