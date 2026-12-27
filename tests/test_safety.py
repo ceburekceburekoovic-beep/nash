@@ -479,5 +479,7 @@ class SafetyGateTests(unittest.TestCase):
             proposal, "pong", active_app_epoch=8, enforce_app_epoch=True
         )
         self.assertEqual(stale.code, "stale_epoch")
-\n\nif __name__ == "__main__":
+
+
+if __name__ == "__main__":
     unittest.main()
