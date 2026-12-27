@@ -289,6 +289,7 @@ class NashMainWindow(QMainWindow):
                 "Выбери игру или приложение слева\n\n"
                 "Здесь будет отображаться его интерфейс."
             )
+            self._set_nash_input_root(None)
             return
 
         title = self._find_app_label(app_id)
@@ -298,11 +299,17 @@ class NashMainWindow(QMainWindow):
                 app_id, self.session.application_context, self.workspace_panel
             )
             self._replace_workspace_widget(widget)
+            self._set_nash_input_root(widget)
         else:
             self._replace_workspace_widget(None)
             self._show_workspace_placeholder(
                 f"{title}\n\nМодуль приложения пока не подключён."
             )
+            self._set_nash_input_root(None)
+
+    def _set_nash_input_root(self, widget: QWidget | None) -> None:
+        if self.view_mode == "nash":
+            self.session.set_input_root(widget)
 
     def _refresh_tick(self, tick_index: int) -> None:
         self.tick_status.setText(f"Тики: {tick_index}")
