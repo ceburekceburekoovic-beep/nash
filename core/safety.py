@@ -220,10 +220,6 @@ class SafetyGate:
                 return self._decision(
                     False, "system_paused", proposal, active_app_id
                 ), None
-            if self._active_executions:
-                return self._decision(
-                    False, "execution_in_progress", proposal, active_app_id
-                ), None
             if not self._valid_active_app(proposal, active_app_id):
                 return self._decision(
                     False, "app_mismatch", proposal, active_app_id
@@ -234,6 +230,10 @@ class SafetyGate:
             if epoch_reason is not None:
                 return self._decision(
                     False, epoch_reason, proposal, active_app_id
+                ), None
+            if self._active_executions:
+                return self._decision(
+                    False, "execution_in_progress", proposal, active_app_id
                 ), None
             reason = self._validate_payload(proposal)
             if reason is not None:
