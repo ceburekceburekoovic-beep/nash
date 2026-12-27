@@ -129,6 +129,7 @@ class NashMainWindow(QMainWindow):
         top.addWidget(close_button)
         layout.addLayout(top)
 
+        self.workspace_panel = panel
         self.workspace_layout = QVBoxLayout()
         self.workspace_layout.setContentsMargins(0, 8, 0, 0)
         layout.addLayout(self.workspace_layout, 1)
@@ -139,7 +140,7 @@ class NashMainWindow(QMainWindow):
         return panel
 
     def _show_workspace_placeholder(self, message: str) -> None:
-        placeholder = QLabel(message)
+        placeholder = QLabel(message, self.workspace_panel)
         placeholder.setObjectName("workspacePlaceholder")
         placeholder.setAlignment(Qt.AlignmentFlag.AlignCenter)
         placeholder.setWordWrap(True)
@@ -294,7 +295,7 @@ class NashMainWindow(QMainWindow):
         self.active_app_label.setText(title)
         if self.session.application_registry.contains(app_id):
             widget = self.session.application_registry.create_widget(
-                app_id, self.session.application_context
+                app_id, self.session.application_context, self.workspace_panel
             )
             self._replace_workspace_widget(widget)
         else:
