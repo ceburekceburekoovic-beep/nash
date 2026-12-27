@@ -163,6 +163,19 @@ class QtVirtualKeyboardAdapterTests(unittest.TestCase):
         self.assertEqual(self.keyboard.pressed_modifiers, frozenset())
         self.assertEqual(self.second.received, [])
 
+
+    def test_hidden_root_releases_held_keys_to_original_target(self):
+        self.keyboard.key_down(self.root, "shift")
+        self.root.hide()
+        self.app.processEvents()
+        with self.assertRaises(VirtualKeyboardError) as raised:
+            self.keyboard.key_down(self.root, "a")
+        self.assertEqual(raised.exception.code, "target_unavailable")
+        self.assertEqual(self.keyboard.pressed_modifiers, frozenset())
+        releases = [item for item in self.first.received if item[0] == QEvent.Type.KeyRelease]
+        self.assertEqual([item[1] for item in releases], [Qt.Key.Key_Shift])
+        self.assertEqual(self.second.received, [])
+
     def test_calls_from_non_gui_thread_are_rejected(self):
         errors = []
         def call_from_worker():
