@@ -33,7 +33,8 @@ class ApplicationRegistry:
         if not callable(factory):
             raise ValueError("factory must be callable")
 
-        app_id = app_id.strip()
+        if app_id != app_id.strip():
+            raise ValueError("app_id must not contain surrounding whitespace")
         title = title.strip()
         if app_id in self._specs:
             raise ValueError(f"Application {app_id!r} is already registered")
