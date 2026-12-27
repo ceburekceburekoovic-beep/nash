@@ -92,11 +92,8 @@ class ActionRuntime:
                 raise RuntimeError("Cannot start a skill while Nash is paused")
             if self._active_skill is not None:
                 raise RuntimeError("A skill is already active")
-            if any(
-                active_skill_id is not None
-                for active_skill_id in self._inflight_cancellations.values()
-            ):
-                raise RuntimeError("A previous skill action is still stopping")
+            if self._inflight_cancellations:
+                raise RuntimeError("A previous action is still stopping")
             session = SkillSession(skill_id=skill_id)
             self._active_skill = session
             return session
@@ -176,7 +173,7 @@ class ActionRuntime:
     ) -> tuple[SafetyDecision, Any | None] | None:
         """Execute at most one queued action; return None if none is runnable."""
         with self._lock:
-            if self._safety_gate.is_paused:
+            if self._safety_gate.is_paused or self._inflight_cancellations:
                 return None
 
             proposal: ActionProposal | None = None
