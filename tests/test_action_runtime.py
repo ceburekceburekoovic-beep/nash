@@ -155,6 +155,70 @@ class ActionRuntimeTests(unittest.TestCase):
         with self.assertRaises(RuntimeError):
             self.runtime.begin_skill("skill")
 
+
+    def test_off_between_dequeue_and_gate_entry_cancels_stale_action(self):
+        self.runtime.submit(self.proposal())
+        gate_execute = self.gate.execute
+        entered_gate = threading.Event()
+        release_gate = threading.Event()
+        executor_calls = []
+        output = []
+
+        def delayed_gate_entry(*args, **kwargs):
+            entered_gate.set()
+            release_gate.wait(1.0)
+            return gate_execute(*args, **kwargs)
+
+        self.gate.execute = delayed_gate_entry
+        worker = threading.Thread(
+            target=lambda: output.append(
+                self.runtime.execute_next(
+                    "pong", lambda _ctx: executor_calls.append(True)
+                )
+            )
+        )
+        worker.start()
+        self.assertTrue(entered_gate.wait(1.0))
+
+        self.runtime.pause()
+        # The old execution is still unwinding; ON must not start a new epoch.
+        self.assertFalse(self.runtime.resume())
+
+        release_gate.set()
+        worker.join(1.0)
+        self.assertFalse(worker.is_alive())
+        self.assertEqual(executor_calls, [])
+        self.assertFalse(output[0][0].allowed)
+        self.assertEqual(output[0][0].reason, "system_paused")
+
+        self.assertTrue(self.runtime.resume())
+
+    def test_cancel_skill_signals_already_running_skill_action(self):
+        self.runtime.begin_skill("cancel_me")
+        self.runtime.submit(self.proposal("cancel_me"))
+        entered = threading.Event()
+        release = threading.Event()
+        output = []
+
+        def executor(context):
+            entered.set()
+            release.wait(1.0)
+            context.raise_if_cancelled()
+            return "unexpected"
+
+        worker = threading.Thread(
+            target=lambda: output.append(self.runtime.execute_next("pong", executor))
+        )
+        worker.start()
+        self.assertTrue(entered.wait(1.0))
+        self.assertTrue(self.runtime.cancel_skill("cancel_me"))
+        release.set()
+        worker.join(1.0)
+
+        self.assertFalse(worker.is_alive())
+        self.assertFalse(output[0][0].allowed)
+        self.assertEqual(output[0][0].reason, "cancelled_during_execution")
+
     def test_execute_next_returns_none_for_empty_queue(self):
         self.assertIsNone(self.runtime.execute_next("pong", lambda _ctx: None))
 
