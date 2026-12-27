@@ -1,10 +1,13 @@
 from __future__ import annotations
 
 import logging
+import weakref
 from threading import RLock
 from typing import Any
 
 from PySide6.QtCore import QObject, QThread, Signal
+from PySide6.QtWidgets import QWidget
+from shiboken6 import isValid
 
 from core.coordinator import NashCoordinator
 from core.event_bus import Event
@@ -14,9 +17,13 @@ from .apps.notes import NotesDocument
 from .apps.tic_tac_toe import TicTacToeGame
 from .apps.registry import ApplicationRegistry, create_default_registry
 from .qt_dispatch import QtUiDispatcher
+from input.qt_mouse import QtVirtualMouseAdapter
+from input.virtual_mouse import VirtualMouseError
 
 
 logger = logging.getLogger("nash.gui.session")
+
+_MOUSE_ACTIONS = frozenset({"mouse_move", "mouse_down", "mouse_up", "mouse_click"})
 
 
 class NashSession(QObject):
@@ -37,6 +44,8 @@ class NashSession(QObject):
         self._app_epoch = 0
         self._app_state_lock = RLock()
         self._closed = False
+        self._input_root_ref: weakref.ReferenceType[QWidget] | None = None
+        self.virtual_mouse = QtVirtualMouseAdapter()
         self.notes_document = NotesDocument(self)
         self.tic_tac_toe_game = TicTacToeGame(self)
         self.application_context = ApplicationContext(
@@ -57,6 +66,58 @@ class NashSession(QObject):
         for event_type in ("action.executed", "action.rejected", "coordinator.error"):
             self.coordinator.event_bus.subscribe(event_type, self._on_event)
 
+    def set_input_root(self, root: QWidget | None) -> None:
+        """Bind Nash's virtual mouse to its own active application widget."""
+        if root is not None and not isinstance(root, QWidget):
+            raise TypeError("root must be a QWidget or None")
+        current = self._input_root()
+        if current is root:
+            return
+        self.virtual_mouse.release_all_buttons()
+        self._input_root_ref = weakref.ref(root) if root is not None else None
+
+    def _input_root(self) -> QWidget | None:
+        root = self._input_root_ref() if self._input_root_ref is not None else None
+        if root is None or not isValid(root):
+            return None
+        return root
+
+    def _queue_mouse_action(
+        self,
+        action_type: str,
+        x: int,
+        y: int,
+        button: str | None = None,
+    ) -> bool:
+        if self._closed:
+            return False
+        app_id, app_epoch = self._active_app_snapshot()
+        if app_id is None:
+            return False
+        payload: dict[str, Any] = {"x": x, "y": y}
+        if button is not None:
+            payload["button"] = button
+        return self.coordinator.submit_action(
+            ActionProposal(
+                app_id=app_id,
+                action_type=action_type,
+                payload=payload,
+                app_epoch=app_epoch,
+            )
+        )
+
+    def queue_mouse_move(self, x: int, y: int) -> bool:
+        return self._queue_mouse_action("mouse_move", x, y)
+
+    def queue_mouse_down(self, x: int, y: int, button: str = "left") -> bool:
+        return self._queue_mouse_action("mouse_down", x, y, button)
+
+    def queue_mouse_up(self, x: int, y: int, button: str = "left") -> bool:
+        return self._queue_mouse_action("mouse_up", x, y, button)
+
+    def queue_mouse_click(self, x: int, y: int, button: str = "left") -> bool:
+        return self._queue_mouse_action("mouse_click", x, y, button)
+
     def queue_tic_tac_toe_move(self, index: int, player: str) -> bool:
         """Queue one Nash move; execution remains gated by the next UI tick."""
         if self._closed:
@@ -76,6 +137,8 @@ class NashSession(QObject):
 
         context.raise_if_cancelled()
         proposal = context.proposal
+        if proposal.action_type in _MOUSE_ACTIONS:
+            return self._execute_mouse_action(context)
         active_app_id, active_app_epoch = self._active_app_snapshot()
         if proposal.app_epoch is None or proposal.app_epoch != active_app_epoch:
             raise ActionRejected("Application view changed", code="stale_epoch")
@@ -114,6 +177,69 @@ class NashSession(QObject):
             "moves": self.tic_tac_toe_game.snapshot.moves,
         }
 
+    def _execute_mouse_action(
+        self, context: ActionExecutionContext
+    ) -> dict[str, Any]:
+        """Execute one authorized virtual mouse event in Nash's workspace."""
+        proposal = context.proposal
+        active_app_id, active_app_epoch = self._active_app_snapshot()
+        if proposal.app_epoch is None or proposal.app_epoch != active_app_epoch:
+            raise ActionRejected("Application view changed", code="stale_epoch")
+        if proposal.app_id != active_app_id:
+            raise ActionRejected("Unsupported application", code="app_mismatch")
+
+        root = self._input_root()
+        if root is None:
+            raise ActionRejected(
+                "Nash's application workspace is unavailable",
+                code="target_unavailable",
+            )
+
+        payload = proposal.payload
+        x, y = payload["x"], payload["y"]
+        button = payload.get("button", "left")
+        try:
+            context.raise_if_cancelled()
+            if proposal.action_type == "mouse_move":
+                point = self.virtual_mouse.move_to(root, x, y)
+            elif proposal.action_type == "mouse_down":
+                point = self.virtual_mouse.button_down(root, x, y, button)
+            elif proposal.action_type == "mouse_up":
+                point = self.virtual_mouse.button_up(root, x, y, button)
+            else:
+                point = self.virtual_mouse.button_down(root, x, y, button)
+                context.raise_if_cancelled()
+                self.virtual_mouse.button_up(root, x, y, button)
+
+            context.raise_if_cancelled()
+            if self._active_app_snapshot() != (proposal.app_id, proposal.app_epoch):
+                self.virtual_mouse.release_all_buttons()
+                raise ActionRejected("Application view changed", code="stale_epoch")
+        except ActionCancelled:
+            self.virtual_mouse.release_all_buttons()
+            raise
+        except VirtualMouseError as error:
+            if self.virtual_mouse.pressed_buttons:
+                self.virtual_mouse.release_all_buttons()
+            raise ActionRejected(str(error), code=error.code) from error
+        except ActionRejected:
+            self.virtual_mouse.release_all_buttons()
+            raise
+        except Exception:
+            if self.virtual_mouse.pressed_buttons:
+                self.virtual_mouse.release_all_buttons()
+            raise
+
+        return {
+            "status": proposal.action_type,
+            "app_id": proposal.app_id,
+            "x": x,
+            "y": y,
+            "button": button if proposal.action_type != "mouse_move" else None,
+            "local_x": point[0],
+            "local_y": point[1],
+        }
+
     def start(self) -> None:
         if self._closed:
             raise RuntimeError("NashSession is closed")
@@ -139,6 +265,10 @@ class NashSession(QObject):
         with self._app_state_lock:
             if app_id == self._active_app_id:
                 return
+        self.virtual_mouse.release_all_buttons()
+        with self._app_state_lock:
+            if app_id == self._active_app_id:
+                return
             self._active_app_id = app_id
             self._app_epoch += 1
         self.status_changed.emit()
@@ -147,6 +277,8 @@ class NashSession(QObject):
         if self._closed:
             return False
         changed = self.coordinator.resume() if enabled else self.coordinator.pause()
+        if not enabled:
+            self.virtual_mouse.release_all_buttons()
         if changed:
             self.status_changed.emit()
         return changed
@@ -168,6 +300,7 @@ class NashSession(QObject):
             return
         self._closed = True
         stopped = self.coordinator.close(timeout=3.0)
+        self.virtual_mouse.release_all_buttons()
         bus = self.coordinator.event_bus
         bus.unsubscribe("cognitive.tick", self._on_tick)
         for event_type in ("action.executed", "action.rejected", "coordinator.error"):
