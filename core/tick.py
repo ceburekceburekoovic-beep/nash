@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import logging
+import math
 from threading import Event as ThreadEvent
 from threading import Lock, Thread, current_thread
 import time
@@ -25,13 +26,16 @@ class CognitiveTick:
         interval_seconds: float = 1.0,
         source: str = "cognitive_tick",
     ) -> None:
-        if interval_seconds <= 0:
-            raise ValueError("interval_seconds must be greater than zero")
+        if isinstance(interval_seconds, bool):
+            raise ValueError("interval_seconds must be a finite positive number")
+        interval_seconds = float(interval_seconds)
+        if not math.isfinite(interval_seconds) or interval_seconds <= 0:
+            raise ValueError("interval_seconds must be a finite positive number")
         if not source:
             raise ValueError("source is required")
 
         self._bus = bus if bus is not None else default_event_bus
-        self._interval = float(interval_seconds)
+        self._interval = interval_seconds
         self._source = source
         self._stop_event = ThreadEvent()
         self._lock = Lock()
@@ -69,8 +73,11 @@ class CognitiveTick:
         if timeout is not None and timeout < 0:
             raise ValueError("timeout must not be negative")
 
-        self._stop_event.set()
+        # Serialize the stop request with start(). Setting the event before
+        # acquiring this lock would allow a concurrent start() to clear it,
+        # losing the stop request and leaving the worker running.
         with self._lock:
+            self._stop_event.set()
             worker = self._thread
 
         if worker is None:
