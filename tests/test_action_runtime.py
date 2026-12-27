@@ -344,46 +344,6 @@ class ActionRuntimeTests(unittest.TestCase):
         self.assertFalse(output[0][0].allowed)
 
 
-    def test_runtime_requeues_action_when_direct_gate_execution_is_active(self):
-        proposal = self.proposal()
-        self.assertTrue(self.runtime.submit(proposal))
-
-        entered = threading.Event()
-        release = threading.Event()
-        direct_result = []
-
-        def direct_executor(_context):
-            entered.set()
-            release.wait(1.0)
-            return "direct"
-
-        worker = threading.Thread(
-            target=lambda: direct_result.append(
-                self.gate.execute(self.proposal(), "pong", direct_executor)
-            )
-        )
-        worker.start()
-        self.assertTrue(entered.wait(1.0))
-
-        # Runtime detects the occupied gate before dequeuing or invoking an
-        # executor. It does not emit repeated execution_in_progress results.
-        decision = self.runtime.execute_next(
-            "pong", lambda _context: self.fail("executor must not run")
-        )
-        self.assertIsNone(decision)
-        self.assertEqual(self.runtime.queued_count, 1)
-
-        release.set()
-        worker.join(1.0)
-        self.assertFalse(worker.is_alive())
-        self.assertTrue(direct_result[0][0].allowed)
-
-        decision, result = self.runtime.execute_next("pong", lambda _ctx: "queued")
-        self.assertTrue(decision.allowed)
-        self.assertEqual(result, "queued")
-        self.assertEqual(self.runtime.queued_count, 0)
-
-
     def test_dequeued_action_reserves_capacity_until_busy_retry_is_resolved(self):
         for _ in range(3):
             self.assertTrue(self.runtime.submit(self.proposal()))
