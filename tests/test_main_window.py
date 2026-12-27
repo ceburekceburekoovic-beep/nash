@@ -4,17 +4,19 @@ import unittest
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 
 try:
-    from PySide6.QtCore import QObject, Signal
     from PySide6.QtWidgets import QApplication
 except ImportError:
-    QObject = None
-    Signal = None
     QApplication = None
 
 if QApplication is not None:
     from gui.main_window import NashMainWindow
 else:
     NashMainWindow = None
+
+
+class _FakeSignal:
+    def connect(self, _callback):
+        pass
 
 
 @unittest.skipIf(QApplication is None, "PySide6 is not installed")
@@ -31,24 +33,21 @@ class MainWindowTests(unittest.TestCase):
         queued_count = 0
         dropped_tick_count = 0
 
-    class FakeSession(QObject):
-        status_changed = Signal()
-        event_received = Signal(object)
-        tick_received = Signal(int)
+    class FakeSession:
+        status_changed = _FakeSignal()
+        event_received = _FakeSignal()
+        tick_received = _FakeSignal()
 
         def __init__(self):
-            super().__init__()
             self.coordinator = MainWindowTests.FakeCoordinator()
             self.active_app_id = None
             self.shutdown_called = False
 
         def set_active_app(self, app_id):
             self.active_app_id = app_id
-            self.status_changed.emit()
 
         def set_enabled(self, enabled):
             self.coordinator.is_paused = not enabled
-            self.status_changed.emit()
             return True
 
         def shutdown(self):
