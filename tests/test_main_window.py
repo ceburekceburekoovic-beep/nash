@@ -6,11 +6,14 @@ os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 try:
     from PySide6.QtCore import QObject, Signal
     from PySide6.QtWidgets import QApplication
-    from gui.main_window import NashMainWindow
 except ImportError:
     QObject = None
     Signal = None
     QApplication = None
+
+if QApplication is not None:
+    from gui.main_window import NashMainWindow
+else:
     NashMainWindow = None
 
 
@@ -26,6 +29,7 @@ class MainWindowTests(unittest.TestCase):
     class FakeCoordinator:
         is_paused = True
         queued_count = 0
+        dropped_tick_count = 0
 
     class FakeSession(QObject):
         status_changed = Signal()
@@ -62,11 +66,13 @@ class MainWindowTests(unittest.TestCase):
         nash_window.deleteLater()
 
     def test_selecting_application_updates_shared_session(self):
+        from PySide6.QtCore import Qt
+
         session = self.FakeSession()
         window = NashMainWindow(session, "user")
         for index in range(window.app_list.count()):
             item = window.app_list.item(index)
-            if item.data(256) == "chess":
+            if item.data(Qt.ItemDataRole.UserRole) == "chess":
                 window.app_list.setCurrentItem(item)
                 break
         self.assertEqual(session.active_app_id, "chess")
