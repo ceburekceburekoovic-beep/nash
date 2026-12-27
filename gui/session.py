@@ -79,7 +79,7 @@ class NashSession(QObject):
         if self._closed:
             return
         self._closed = True
-        stopped = self.coordinator.close(timeout=2.0)
+        stopped = self.coordinator.close(timeout=None)
         bus = self.coordinator.event_bus
         bus.unsubscribe("cognitive.tick", self._on_tick)
         for event_type in ("action.executed", "action.rejected", "coordinator.error"):
