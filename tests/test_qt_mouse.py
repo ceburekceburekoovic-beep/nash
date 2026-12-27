@@ -116,6 +116,12 @@ class QtVirtualMouseAdapterTests(unittest.TestCase):
         self.assertEqual(releases[1][3], Qt.MouseButton.NoButton)
         self.assertEqual(self.mouse.release_all_buttons(), ())
 
+    def test_destroyed_handlers_are_disconnected_after_each_gesture(self):
+        for _ in range(5):
+            self.mouse.button_down(self.root, 150, 150, "left")
+            self.mouse.button_up(self.root, 150, 150, "left")
+            self.assertEqual(self.mouse._grab_destroyed_slots, [])
+
     def test_destroyed_child_aborts_gesture_without_releasing_to_neighbor(self):
         neighbor = RecordingWidget(self.root)
         neighbor.setGeometry(100, 100, 200, 200)
