@@ -115,11 +115,24 @@ class SafetyGate:
         with self._lock:
             return self._paused
 
+    @property
+    def active_execution_count(self) -> int:
+        """Number of executors that have not yet left SafetyGate.execute()."""
+        with self._lock:
+            return len(self._active_executions)
+
     def set_paused(self, paused: bool) -> bool:
-        """Set OFF state and signal all active executors without waiting for them."""
+        """Set OFF state without waiting for executors.
+
+        OFF always signals active executions. ON is rejected while any prior
+        executor is still unwinding, including executions started by direct
+        SafetyGate.execute() calls outside ActionRuntime.
+        """
         if not isinstance(paused, bool):
             raise TypeError("paused must be a bool")
         with self._lock:
+            if not paused and self._active_executions:
+                return False
             changed = self._paused != paused
             self._paused = paused
             if paused:
