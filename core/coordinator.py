@@ -1,8 +1,9 @@
 from __future__ import annotations
 
+import json
 import logging
 from threading import RLock
-from typing import Callable
+from typing import Any, Callable
 
 from .action_runtime import ActionRuntime, SkillSession
 from .event_bus import Event, EventBus
@@ -17,19 +18,12 @@ ActiveAppProvider = Callable[[], str | None]
 
 
 class NashCoordinator:
-    """Connects the cognitive clock to the action runtime and UI thread.
+    """Connect the cognitive clock to the action runtime and UI thread.
 
-    The CognitiveTick worker never executes actions or touches widgets. It
-    schedules at most one pending callback through dispatch_to_ui. The supplied
-    dispatcher must enqueue that callback onto the GUI thread (for PySide6,
-    use a queued Signal(object)). The callback then processes at most one
-    action, using the active-app provider and executor on the GUI thread.
-
-    Executors used here must be short and non-blocking. They should perform
-    only one small virtual-UI operation, check ActionExecutionContext
-    cancellation where appropriate, and never sleep or wait for long-running
-    work. Longer work belongs in a separate worker and must report completion
-    back through a queued UI signal.
+    The clock worker only enqueues callbacks. The dispatcher MUST queue them
+    onto the GUI thread; for PySide6 use Signal(object) connected with
+    Qt.ConnectionType.QueuedConnection. Executors run in that GUI callback
+    and must be short, non-blocking, atomic virtual-UI operations.
     """
 
     def __init__(
@@ -71,11 +65,12 @@ class NashCoordinator:
         self._pending_tick = False
         self._pending_generation: int | None = None
         self._processing = False
+        self._dropped_tick_count = 0
+        self._reentrant_tick_count = 0
         self._bus.subscribe("cognitive.tick", self._on_cognitive_tick)
 
     @property
     def event_bus(self) -> EventBus:
-        """The event bus used by the coordinator and cognitive clock."""
         return self._bus
 
     @property
@@ -99,8 +94,20 @@ class NashCoordinator:
     def active_execution_count(self) -> int:
         return self._gate.active_execution_count
 
+    @property
+    def dropped_tick_count(self) -> int:
+        """Total clock ticks coalesced or skipped while a UI callback is busy."""
+        with self._lock:
+            return self._dropped_tick_count
+
+    @property
+    def reentrant_tick_count(self) -> int:
+        """Ticks that arrived while a dispatched tick was being processed."""
+        with self._lock:
+            return self._reentrant_tick_count
+
     def start(self) -> bool:
-        """Start the 1 Hz cognitive clock. Actions remain OFF until resume()."""
+        """Start the cognitive clock. Actions remain OFF until resume()."""
         with self._lock:
             if self._closed:
                 raise RuntimeError("Coordinator is closed")
@@ -128,11 +135,9 @@ class NashCoordinator:
         return self._clock.stop(timeout=timeout)
 
     def pause(self) -> bool:
-        """Activate OFF and discard pending actions without stopping cognition."""
         return self._runtime.pause()
 
     def resume(self) -> bool:
-        """Deactivate OFF only after all previous executions have unwound."""
         return self._runtime.resume()
 
     def submit_action(self, proposal: ActionProposal) -> bool:
@@ -150,7 +155,12 @@ class NashCoordinator:
     def _on_cognitive_tick(self, event: Event) -> None:
         """Called on the clock worker; only enqueue a callback to the UI."""
         with self._lock:
-            if not self._running or self._pending_tick:
+            if not self._running:
+                return
+            if self._pending_tick or self._processing:
+                self._dropped_tick_count += 1
+                if self._processing:
+                    self._reentrant_tick_count += 1
                 return
             generation = self._generation
             self._pending_tick = True
@@ -160,12 +170,21 @@ class NashCoordinator:
             self._dispatch_to_ui(
                 lambda: self._process_dispatched_tick(generation, event)
             )
-        except Exception:
+        except Exception as error:
             with self._lock:
                 if self._pending_generation == generation:
                     self._pending_tick = False
                     self._pending_generation = None
             logger.exception("Could not dispatch cognitive tick to UI thread")
+            self._bus.emit(
+                "coordinator.error",
+                "nash_coordinator",
+                {
+                    "stage": "dispatch",
+                    "error_type": type(error).__name__,
+                    "generation": generation,
+                },
+            )
 
     def _process_dispatched_tick(self, generation: int, event: Event) -> None:
         """Run from the GUI thread; process no more than one queued action."""
@@ -183,38 +202,74 @@ class NashCoordinator:
             self._pending_tick = False
             self._pending_generation = None
             if self._processing:
+                self._dropped_tick_count += 1
+                self._reentrant_tick_count += 1
                 return
             self._processing = True
 
+        stage = "active_app_provider"
         try:
             active_app_id = self._active_app_provider()
+            stage = "action_runtime"
             outcome = self._runtime.execute_next(active_app_id, self._executor)
             if outcome is None:
                 return
 
-            decision, _result = outcome
-            proposal_id = decision.action_id
-            payload = {
-                "action_id": proposal_id,
+            decision, result = outcome
+            payload: dict[str, Any] = {
+                "action_id": decision.action_id,
                 "active_app_id": decision.active_app_id,
                 "allowed": decision.allowed,
                 "reason": decision.reason,
+                "error_type": decision.error_type,
                 "tick_index": event.payload.get("tick_index"),
+                "dropped_tick_count": self.dropped_tick_count,
+                "reentrant_tick_count": self.reentrant_tick_count,
             }
             if decision.allowed:
+                safe_result = self._event_safe_result(result)
+                if safe_result is not None:
+                    payload["result"] = safe_result
+                elif result is not None:
+                    payload["result_type"] = type(result).__name__
+                    payload["result_omitted"] = True
                 self._bus.emit("action.executed", "nash_coordinator", payload)
             else:
                 self._bus.emit("action.rejected", "nash_coordinator", payload)
-        except Exception:
+        except Exception as error:
             logger.exception("Coordinator failed while processing a cognitive tick")
             self._bus.emit(
                 "coordinator.error",
                 "nash_coordinator",
-                {"tick_index": event.payload.get("tick_index")},
+                {
+                    "tick_index": event.payload.get("tick_index"),
+                    "stage": stage,
+                    "error_type": type(error).__name__,
+                    "dropped_tick_count": self.dropped_tick_count,
+                    "reentrant_tick_count": self.reentrant_tick_count,
+                },
             )
         finally:
             with self._lock:
                 self._processing = False
+
+    @staticmethod
+    def _event_safe_result(result: Any) -> Any | None:
+        """Return bounded JSON-compatible data; never put arbitrary objects on the bus."""
+        if result is None:
+            return None
+        try:
+            encoded = json.dumps(
+                result,
+                ensure_ascii=False,
+                allow_nan=False,
+                separators=(",", ":"),
+            )
+        except (TypeError, ValueError, OverflowError):
+            return None
+        if len(encoded.encode("utf-8")) > 16_384:
+            return None
+        return json.loads(encoded)
 
     def close(self, timeout: float | None = 1.0) -> bool:
         """Stop permanently and detach the cognitive-tick subscription."""
