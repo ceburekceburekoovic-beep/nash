@@ -8,6 +8,8 @@ from uuid import uuid4
 import logging
 import math
 
+from input.keyboard_contract import validate_key
+
 
 logger = logging.getLogger(__name__)
 
@@ -15,6 +17,7 @@ logger = logging.getLogger(__name__)
 _ALLOWED_ACTIONS = frozenset({
     "click", "move", "key_press", "key_release", "scroll", "text_input",
     "app_action", "mouse_move", "mouse_down", "mouse_up", "mouse_click",
+    "key_down", "key_up", "release_all_keys",
 })
 
 
@@ -357,6 +360,15 @@ class SafetyGate:
                     "left", "middle", "right"
                 ):
                     return "invalid_mouse_button"
+
+        elif action_type in {"key_down", "key_up"}:
+            if set(payload) != {"key"}:
+                return "invalid_keyboard_payload"
+            return validate_key(payload["key"])
+
+        elif action_type == "release_all_keys":
+            if payload != {}:
+                return "invalid_keyboard_payload"
 
         elif action_type in {"key_press", "key_release"}:
             key = payload.get("key")
