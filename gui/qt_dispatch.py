@@ -24,8 +24,11 @@ class QtUiDispatcher(QObject):
         app = QCoreApplication.instance()
         if app is None:
             raise RuntimeError("A QCoreApplication must exist before QtUiDispatcher")
-        if QThread.currentThread() != app.thread():
+        app_thread = app.thread()
+        if QThread.currentThread() != app_thread:
             raise RuntimeError("QtUiDispatcher must be created on the application thread")
+        if parent is not None and parent.thread() != app_thread:
+            raise RuntimeError("QtUiDispatcher parent must belong to the application thread")
 
         super().__init__(parent)
         self._callback_requested.connect(
