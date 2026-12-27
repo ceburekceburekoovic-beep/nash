@@ -6,29 +6,7 @@ no Qt dependency and no internal lock; its owner must serialize mutations.
 
 from __future__ import annotations
 
-from typing import Final
-
-
-MODIFIERS: Final[tuple[str, ...]] = ("shift", "ctrl", "alt")
-ORDINARY_KEYS: Final[tuple[str, ...]] = (
-    *tuple("abcdefghijklmnopqrstuvwxyz"),
-    *tuple("0123456789"),
-    "space",
-    "enter",
-    "escape",
-    "tab",
-    "backspace",
-    "delete",
-    "up",
-    "down",
-    "left",
-    "right",
-    "home",
-    "end",
-    "page_up",
-    "page_down",
-)
-SUPPORTED_KEYS: Final[frozenset[str]] = frozenset((*ORDINARY_KEYS, *MODIFIERS))
+from input.keyboard_contract import MODIFIERS, ORDINARY_KEYS, SUPPORTED_KEYS, validate_key
 
 
 class VirtualKeyboardError(ValueError):
@@ -99,13 +77,13 @@ class VirtualKeyboardState:
 
     @staticmethod
     def _validate_key(key: str) -> None:
-        if not isinstance(key, str) or not key or not key.strip():
+        code = validate_key(key)
+        if code is not None:
             raise VirtualKeyboardError(
-                "invalid_key",
-                "key must be a non-empty string containing non-whitespace characters",
-            )
-        if key not in SUPPORTED_KEYS:
-            raise VirtualKeyboardError(
-                "unsupported_key",
-                f"Key {key!r} is not supported",
+                code,
+                (
+                    "key must be a non-empty string containing non-whitespace characters"
+                    if code == "invalid_key"
+                    else f"Key {key!r} is not supported"
+                ),
             )
