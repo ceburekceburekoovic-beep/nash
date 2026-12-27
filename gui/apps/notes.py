@@ -1,7 +1,5 @@
 from __future__ import annotations
 
-from typing import Callable
-
 from PySide6.QtCore import QObject, Signal
 from PySide6.QtWidgets import QPlainTextEdit, QVBoxLayout, QWidget
 
@@ -11,8 +9,8 @@ class NotesDocument(QObject):
 
     changed = Signal(str)
 
-    def __init__(self) -> None:
-        super().__init__()
+    def __init__(self, parent: QObject | None = None) -> None:
+        super().__init__(parent)
         self._text = ""
 
     @property
