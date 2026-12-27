@@ -14,7 +14,7 @@ logger = logging.getLogger(__name__)
 
 _ALLOWED_ACTIONS = frozenset({
     "click", "move", "key_press", "key_release", "scroll", "text_input",
-    "app_action",
+    "app_action", "mouse_move", "mouse_down", "mouse_up", "mouse_click",
 })
 
 
@@ -346,12 +346,12 @@ class SafetyGate:
         payload = proposal.payload
         action_type = proposal.action_type
 
-        if action_type in {"click", "move"}:
+        if action_type in {"click", "move", "mouse_move", "mouse_down", "mouse_up", "mouse_click"}:
             if not self._valid_coordinate(payload.get("x"), self._width):
                 return "coordinate_out_of_bounds_or_invalid"
             if not self._valid_coordinate(payload.get("y"), self._height):
                 return "coordinate_out_of_bounds_or_invalid"
-            if action_type == "click" and payload.get("button", "left") not in (
+            if action_type in {"click", "mouse_click", "mouse_down", "mouse_up"} and payload.get("button", "left") not in (
                 "left", "middle", "right"
             ):
                 return "invalid_mouse_button"
