@@ -37,6 +37,16 @@ class VirtualKeyboardStateTests(unittest.TestCase):
                 self.assertEqual(self.keyboard.pressed_keys, frozenset())
                 self.assertEqual(self.keyboard.pressed_modifiers, frozenset())
 
+
+    def test_invalid_key_values_have_invalid_key_code_on_key_up(self):
+        for key in (True, False, None, 1, "", " ", "\\t", "\\n"):
+            with self.subTest(key=key):
+                with self.assertRaises(VirtualKeyboardError) as raised:
+                    self.keyboard.key_up(key)
+                self.assertEqual(raised.exception.code, "invalid_key")
+                self.assertEqual(self.keyboard.pressed_keys, frozenset())
+                self.assertEqual(self.keyboard.pressed_modifiers, frozenset())
+
     def test_unknown_and_noncanonical_strings_are_unsupported(self):
         for key in ("A", "LEFT", "insert", "caps_lock", " a ", "Shift+a"):
             with self.subTest(key=key):
