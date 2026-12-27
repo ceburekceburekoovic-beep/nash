@@ -351,10 +351,12 @@ class SafetyGate:
                 return "coordinate_out_of_bounds_or_invalid"
             if not self._valid_coordinate(payload.get("y"), self._height):
                 return "coordinate_out_of_bounds_or_invalid"
-            if action_type in {"click", "mouse_click", "mouse_down", "mouse_up"} and payload.get("button", "left") not in (
-                "left", "middle", "right"
-            ):
-                return "invalid_mouse_button"
+            if action_type in {"click", "mouse_click", "mouse_down", "mouse_up"}:
+                button = payload.get("button", "left")
+                if not isinstance(button, str) or button not in (
+                    "left", "middle", "right"
+                ):
+                    return "invalid_mouse_button"
 
         elif action_type in {"key_press", "key_release"}:
             key = payload.get("key")
