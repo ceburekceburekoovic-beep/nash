@@ -2,25 +2,20 @@ from __future__ import annotations
 
 from copy import deepcopy
 from dataclasses import dataclass, field
-import math
-from threading import RLock
-from typing import Any, Callable
+from threading import Event, RLock
+from typing import Any, Callable, Mapping
 from uuid import uuid4
+import math
 
 
 _ALLOWED_ACTIONS = frozenset({
-    "click",
-    "move",
-    "key_press",
-    "key_release",
-    "scroll",
-    "text_input",
+    "click", "move", "key_press", "key_release", "scroll", "text_input",
 })
 
 
 @dataclass(frozen=True, slots=True)
 class ActionProposal:
-    """A proposed action that is confined to one Nash application."""
+    """A proposed action confined to one Nash application."""
 
     app_id: str
     action_type: str
@@ -44,21 +39,50 @@ class ActionProposal:
 
 @dataclass(frozen=True, slots=True)
 class SafetyDecision:
-    """Result of checking whether a proposed action may be executed."""
+    """Auditable result of an authorization or execution attempt."""
 
     allowed: bool
     reason: str
     action_id: str
+    active_app_id: str | None = None
 
 
-ActionExecutor = Callable[[ActionProposal], Any]
+@dataclass(frozen=True, slots=True)
+class ActionExecutionContext:
+    """Executor input with a cooperative cancellation signal.
+
+    Executors must check cancellation between steps. A currently running
+    atomic operation cannot be forcibly interrupted by Python.
+    """
+
+    proposal: ActionProposal
+    cancel_event: Event
+
+    @property
+    def cancelled(self) -> bool:
+        return self.cancel_event.is_set()
+
+    def raise_if_cancelled(self) -> None:
+        if self.cancelled:
+            raise ActionCancelled("Action execution was cancelled")
+
+
+class ActionCancelled(Exception):
+    """Raised by an executor when OFF cancels its in-progress action."""
+
+
+ActionExecutor = Callable[[ActionExecutionContext], Any]
 
 
 class SafetyGate:
     """Fail-closed authorization for actions inside Nash's virtual UI.
 
-    This gate does not send input to Windows or other external applications.
-    The active app ID and viewport are supplied by Nash's own UI layer.
+    OFF never waits for an executor: it sets cancellation events while holding
+    only the short-lived state lock. Executors run outside that lock and must
+    cooperate by checking ActionExecutionContext.cancelled between steps.
+
+    This class does not clear an external action queue or cancel a Skill
+    scheduler; the application integration layer must do both on OFF.
     """
 
     def __init__(self, viewport_size: tuple[int, int]) -> None:
@@ -77,6 +101,7 @@ class SafetyGate:
         self._width, self._height = viewport_size
         self._paused = True
         self._lock = RLock()
+        self._active_executions: dict[str, Event] = {}
 
     @property
     def is_paused(self) -> bool:
@@ -84,12 +109,15 @@ class SafetyGate:
             return self._paused
 
     def set_paused(self, paused: bool) -> bool:
-        """Set the OFF state; return True only when the state changes."""
+        """Set OFF state and signal all active executors without waiting for them."""
         if not isinstance(paused, bool):
             raise TypeError("paused must be a bool")
         with self._lock:
             changed = self._paused != paused
             self._paused = paused
+            if paused:
+                for cancel_event in self._active_executions.values():
+                    cancel_event.set()
             return changed
 
     def evaluate(
@@ -97,23 +125,18 @@ class SafetyGate:
         proposal: ActionProposal,
         active_app_id: str | None,
     ) -> SafetyDecision:
-        """Authorize one action proposal without executing it."""
-        if not isinstance(proposal, ActionProposal):
-            raise TypeError("proposal must be an ActionProposal")
-
         proposal = self._snapshot_proposal(proposal)
         with self._lock:
             if self._paused:
-                return SafetyDecision(False, "system_paused", proposal.action_id)
-
-            if not active_app_id or proposal.app_id != active_app_id:
-                return SafetyDecision(False, "inactive_or_unknown_app", proposal.action_id)
-
+                return self._decision(False, "system_paused", proposal, active_app_id)
+            if not self._valid_active_app(proposal, active_app_id):
+                return self._decision(
+                    False, "inactive_or_unknown_app", proposal, active_app_id
+                )
             reason = self._validate_payload(proposal)
             if reason is not None:
-                return SafetyDecision(False, reason, proposal.action_id)
-
-            return SafetyDecision(True, "authorized", proposal.action_id)
+                return self._decision(False, reason, proposal, active_app_id)
+            return self._decision(True, "authorized", proposal, active_app_id)
 
     def execute(
         self,
@@ -121,38 +144,75 @@ class SafetyGate:
         active_app_id: str | None,
         executor: ActionExecutor,
     ) -> tuple[SafetyDecision, Any | None]:
-        """Authorize and execute one short, atomic in-app action.
+        """Authorize, then run outside the lock with cooperative cancellation.
 
-        The lock is held through the executor call. A concurrent pause request
-        therefore cannot slip between authorization and this action. Executors
-        must be short and must never perform blocking work.
+        The action is registered atomically with authorization. If OFF happens
+        afterwards, its cancellation event is set immediately. Executors must
+        check the event between steps and keep individual steps short.
         """
         if not callable(executor):
             raise TypeError("executor must be callable")
-        if not isinstance(proposal, ActionProposal):
-            raise TypeError("proposal must be an ActionProposal")
-
         proposal = self._snapshot_proposal(proposal)
+        cancel_event = Event()
+
         with self._lock:
             if self._paused:
-                return (
-                    SafetyDecision(False, "system_paused", proposal.action_id),
-                    None,
-                )
-            if not active_app_id or proposal.app_id != active_app_id:
-                return (
-                    SafetyDecision(
-                        False, "inactive_or_unknown_app", proposal.action_id
-                    ),
-                    None,
-                )
-
+                return self._decision(
+                    False, "system_paused", proposal, active_app_id
+                ), None
+            if not self._valid_active_app(proposal, active_app_id):
+                return self._decision(
+                    False, "inactive_or_unknown_app", proposal, active_app_id
+                ), None
             reason = self._validate_payload(proposal)
             if reason is not None:
-                return SafetyDecision(False, reason, proposal.action_id), None
+                return self._decision(False, reason, proposal, active_app_id), None
 
-            result = executor(proposal)
-            return SafetyDecision(True, "executed", proposal.action_id), result
+            self._active_executions[proposal.action_id] = cancel_event
+            context = ActionExecutionContext(proposal, cancel_event)
+
+        try:
+            context.raise_if_cancelled()
+            result = executor(context)
+            if context.cancelled:
+                return self._decision(
+                    False, "cancelled_during_execution", proposal, active_app_id
+                ), None
+            return self._decision(
+                True, "executed", proposal, active_app_id
+            ), result
+        except ActionCancelled:
+            return self._decision(
+                False, "cancelled_during_execution", proposal, active_app_id
+            ), None
+        except Exception:
+            # Do not silently report an action as successful after executor failure.
+            return self._decision(
+                False, "execution_failed", proposal, active_app_id
+            ), None
+        finally:
+            with self._lock:
+                self._active_executions.pop(proposal.action_id, None)
+
+    @staticmethod
+    def _decision(
+        allowed: bool,
+        reason: str,
+        proposal: ActionProposal,
+        active_app_id: str | None,
+    ) -> SafetyDecision:
+        return SafetyDecision(allowed, reason, proposal.action_id, active_app_id)
+
+    @staticmethod
+    def _valid_active_app(
+        proposal: ActionProposal,
+        active_app_id: str | None,
+    ) -> bool:
+        return (
+            isinstance(active_app_id, str)
+            and bool(active_app_id.strip())
+            and proposal.app_id == active_app_id
+        )
 
     def _validate_payload(self, proposal: ActionProposal) -> str | None:
         payload = proposal.payload
@@ -174,8 +234,10 @@ class SafetyGate:
                 return "invalid_key"
 
         elif action_type == "scroll":
+            if "dx" not in payload or "dy" not in payload:
+                return "invalid_scroll_delta"
             for axis in ("dx", "dy"):
-                value = payload.get(axis, 0)
+                value = payload[axis]
                 if not self._finite_number(value) or abs(value) > 1000:
                     return "invalid_scroll_delta"
 
@@ -188,7 +250,8 @@ class SafetyGate:
 
     @staticmethod
     def _snapshot_proposal(proposal: ActionProposal) -> ActionProposal:
-        """Freeze the data observed by this authorization/execution attempt."""
+        if not isinstance(proposal, ActionProposal):
+            raise TypeError("proposal must be an ActionProposal")
         try:
             payload = deepcopy(proposal.payload)
         except Exception as error:
@@ -211,4 +274,9 @@ class SafetyGate:
 
     @classmethod
     def _valid_coordinate(cls, value: Any, limit: int) -> bool:
-        return cls._finite_number(value) and 0 <= value < limit
+        # Coordinates represent discrete pixels in the MVP virtual viewport.
+        return (
+            isinstance(value, int)
+            and not isinstance(value, bool)
+            and 0 <= value < limit
+        )
