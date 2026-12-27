@@ -130,6 +130,8 @@ class SafetyGateTests(unittest.TestCase):
             ("mouse_click", {"x": 1, "y": 1, "button": "sideways"}),
             ("mouse_down", {"x": 1, "y": 1, "button": True}),
             ("mouse_up", {"x": 1, "y": 1, "button": None}),
+            ("mouse_down", {"x": 1, "y": 1, "button": 7}),
+            ("mouse_click", {"x": 1, "y": 1, "button": []}),
             ("key_press", {"key": ""}),
             ("key_release", {"key": "x" * 33}),
             ("scroll", {"dx": 1001, "dy": 0}),
