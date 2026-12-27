@@ -405,5 +405,79 @@ class SafetyGateTests(unittest.TestCase):
             ActionProposal(app_id="pong", action_type="click", payload=[])
 
 
-if __name__ == "__main__":
+
+    def test_virtual_keyboard_actions_accept_supported_keys(self):
+        from input.keyboard_contract import SUPPORTED_KEYS
+
+        cases = (
+            *(("key_down", {"key": key}) for key in SUPPORTED_KEYS),
+            *(("key_up", {"key": key}) for key in SUPPORTED_KEYS),
+            ("release_all_keys", {}),
+        )
+        for action_type, payload in cases:
+            with self.subTest(action_type=action_type, payload=payload):
+                decision = self.gate.evaluate(
+                    self.proposal(action_type, payload), "pong"
+                )
+                self.assertTrue(decision.allowed, decision.reason)
+
+    def test_virtual_keyboard_actions_reject_invalid_keys_and_extra_fields(self):
+        invalid_keys = (
+            True, False, 0, 1, 1.5, None, [], {}, "", " ", "\\t",
+            "A", "CTRL", "ctrl+c", "shift+a", "insert", "caps_lock",
+        )
+        for action_type in ("key_down", "key_up"):
+            for key in invalid_keys:
+                with self.subTest(action_type=action_type, key=key):
+                    decision = self.gate.evaluate(
+                        self.proposal(action_type, {"key": key}), "pong"
+                    )
+                    self.assertFalse(decision.allowed)
+            for payload in (
+                {}, {"key": "a", "extra": 1}, {"extra": 1},
+            ):
+                with self.subTest(action_type=action_type, payload=payload):
+                    decision = self.gate.evaluate(
+                        self.proposal(action_type, payload), "pong"
+                    )
+                    self.assertFalse(decision.allowed)
+
+    def test_release_all_keys_requires_exactly_empty_dictionary(self):
+        decision = self.gate.evaluate(
+            self.proposal("release_all_keys", {}), "pong"
+        )
+        self.assertTrue(decision.allowed, decision.reason)
+
+        for payload in ({"key": "a"}, {"extra": 1}, {"keys": []}):
+            with self.subTest(payload=payload):
+                decision = self.gate.evaluate(
+                    self.proposal("release_all_keys", payload), "pong"
+                )
+                self.assertFalse(decision.allowed)
+                self.assertEqual(decision.code, "invalid_keyboard_payload")
+
+        with self.assertRaises(TypeError):
+            ActionProposal("pong", "release_all_keys", None)
+
+    def test_virtual_keyboard_actions_remain_subject_to_off_app_and_epoch_gates(self):
+        proposal = ActionProposal(
+            "pong", "key_down", {"key": "w"}, app_epoch=7
+        )
+        self.gate.set_paused(True)
+        paused = self.gate.evaluate(
+            proposal, "pong", active_app_epoch=7, enforce_app_epoch=True
+        )
+        self.assertEqual(paused.code, "paused")
+
+        self.gate.set_paused(False)
+        mismatch = self.gate.evaluate(
+            proposal, "chess", active_app_epoch=7, enforce_app_epoch=True
+        )
+        self.assertEqual(mismatch.code, "app_mismatch")
+
+        stale = self.gate.evaluate(
+            proposal, "pong", active_app_epoch=8, enforce_app_epoch=True
+        )
+        self.assertEqual(stale.code, "stale_epoch")
+\n\nif __name__ == "__main__":
     unittest.main()
