@@ -210,12 +210,31 @@ class ActionRuntime:
             cancellation_sources.append(skill_session.cancel_event)
 
         try:
-            return self._safety_gate.execute(
+            decision, result = self._safety_gate.execute(
                 proposal,
                 active_app_id,
                 executor,
                 external_cancel_events=tuple(cancellation_sources),
             )
+            if decision.reason == "execution_in_progress":
+                # A direct SafetyGate caller won the single-flight race after
+                # dequeue. Preserve this action's FIFO position for a later tick.
+                with self._lock:
+                    skill_still_valid = (
+                        proposal.skill_id is None
+                        or (
+                            self._active_skill is skill_session
+                            and skill_session is not None
+                            and not skill_session.cancelled
+                        )
+                    )
+                    if (
+                        not self._safety_gate.is_paused
+                        and skill_still_valid
+                        and len(self._queue) < self._max_queue_size
+                    ):
+                        self._queue.appendleft(proposal)
+            return decision, result
         finally:
             with self._lock:
                 self._inflight_cancellations.pop(runtime_cancel_event, None)
