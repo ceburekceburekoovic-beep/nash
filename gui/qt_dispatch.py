@@ -3,24 +3,30 @@ from __future__ import annotations
 import logging
 from collections.abc import Callable
 
-from PySide6.QtCore import QObject, Qt, Signal, Slot
+from PySide6.QtCore import QCoreApplication, QObject, QThread, Qt, Signal, Slot
 
 
 logger = logging.getLogger("nash.gui.qt_dispatch")
 
 
 class QtUiDispatcher(QObject):
-    """Marshal callbacks from any thread onto this object's Qt thread.
+    """Marshal callbacks from any thread onto the Qt application thread.
 
-    Construct this object on the GUI thread and keep it alive for as long as
-    the coordinator may dispatch callbacks. The explicit QueuedConnection is
-    important: even calls originating on the GUI thread are deferred through
-    the Qt event queue instead of being invoked reentrantly.
+    Construct this object on the application (GUI) thread and keep it alive
+    until the coordinator has stopped and invalidated all pending callbacks.
+    The explicit QueuedConnection ensures callbacks are deferred even when
+    dispatch() is called from the owner thread.
     """
 
     _callback_requested = Signal(object)
 
     def __init__(self, parent: QObject | None = None) -> None:
+        app = QCoreApplication.instance()
+        if app is None:
+            raise RuntimeError("A QCoreApplication must exist before QtUiDispatcher")
+        if QThread.currentThread() != app.thread():
+            raise RuntimeError("QtUiDispatcher must be created on the application thread")
+
         super().__init__(parent)
         self._callback_requested.connect(
             self._run_callback,
@@ -28,7 +34,7 @@ class QtUiDispatcher(QObject):
         )
 
     def dispatch(self, callback: Callable[[], None]) -> None:
-        """Queue a zero-argument callback for execution on the GUI thread."""
+        """Queue a zero-argument callback for execution on the application thread."""
         if not callable(callback):
             raise TypeError("callback must be callable")
         self._callback_requested.emit(callback)
