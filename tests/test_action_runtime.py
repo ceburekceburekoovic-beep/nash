@@ -74,10 +74,11 @@ class ActionRuntimeTests(unittest.TestCase):
         self.assertFalse(self.runtime.cancel_skill("skill_a"))
 
     def test_complete_skill_discards_remaining_skill_actions(self):
-        self.runtime.begin_skill("skill_a")
+        session = self.runtime.begin_skill("skill_a")
         self.runtime.submit(self.proposal("skill_a"))
         self.runtime.submit(self.proposal())
         self.assertTrue(self.runtime.complete_skill("skill_a"))
+        self.assertTrue(session.cancelled)
         self.assertEqual(self.runtime.queued_count, 1)
         self.assertIsNone(self.runtime.active_skill_id)
 
@@ -212,6 +213,46 @@ class ActionRuntimeTests(unittest.TestCase):
         worker.start()
         self.assertTrue(entered.wait(1.0))
         self.assertTrue(self.runtime.cancel_skill("cancel_me"))
+        release.set()
+        worker.join(1.0)
+
+        self.assertFalse(worker.is_alive())
+        self.assertFalse(output[0][0].allowed)
+        self.assertEqual(output[0][0].reason, "cancelled_during_execution")
+
+
+    def test_submit_snapshots_mutable_payload(self):
+        proposal = self.proposal()
+        proposal.payload["x"] = 99
+        # Build a new proposal and mutate it only after it has been queued.
+        proposal = self.proposal()
+        self.assertTrue(self.runtime.submit(proposal))
+        proposal.payload["x"] = 99
+        seen = []
+        self.runtime.execute_next(
+            "pong", lambda context: seen.append(context.proposal.payload["x"])
+        )
+        self.assertEqual(seen, [10])
+
+    def test_completing_skill_cancels_its_running_action(self):
+        self.runtime.begin_skill("finish_me")
+        self.runtime.submit(self.proposal("finish_me"))
+        entered = threading.Event()
+        release = threading.Event()
+        output = []
+
+        def executor(context):
+            entered.set()
+            release.wait(1.0)
+            context.raise_if_cancelled()
+            return "unexpected"
+
+        worker = threading.Thread(
+            target=lambda: output.append(self.runtime.execute_next("pong", executor))
+        )
+        worker.start()
+        self.assertTrue(entered.wait(1.0))
+        self.assertTrue(self.runtime.complete_skill("finish_me"))
         release.set()
         worker.join(1.0)
 
