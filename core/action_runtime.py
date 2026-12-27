@@ -172,6 +172,9 @@ class ActionRuntime:
         executor: ActionExecutor,
     ) -> tuple[SafetyDecision, Any | None] | None:
         """Execute at most one queued action; return None if none is runnable."""
+        if not callable(executor):
+            raise TypeError("executor must be callable")
+
         with self._lock:
             if self._safety_gate.is_paused or self._inflight_cancellations:
                 return None
