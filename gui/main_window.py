@@ -308,7 +308,7 @@ class NashMainWindow(QMainWindow):
             self._set_nash_input_root(None)
 
     def _set_nash_input_root(self, widget: QWidget | None) -> None:
-        if self.view_mode == "nash":
+        if self.view_mode == "nash" and not self._closing:
             self.session.set_input_root(widget)
 
     def _refresh_tick(self, tick_index: int) -> None:
@@ -325,6 +325,8 @@ class NashMainWindow(QMainWindow):
 
     def closeEvent(self, event: QCloseEvent) -> None:
         self._closing = True
+        if self.view_mode == "nash":
+            self.session.set_input_root(None)
         event.accept()
 
     @staticmethod
