@@ -1,0 +1,163 @@
+import threading
+import unittest
+
+from core.action_runtime import ActionRuntime
+from core.safety import ActionProposal, SafetyGate
+
+
+class ActionRuntimeTests(unittest.TestCase):
+    def setUp(self):
+        self.gate = SafetyGate((640, 480))
+        self.runtime = ActionRuntime(self.gate, max_queue_size=3)
+        self.runtime.resume()
+
+    def proposal(self, skill_id=None, app_id="pong"):
+        return ActionProposal(
+            app_id=app_id,
+            action_type="click",
+            payload={"x": 10, "y": 20},
+            skill_id=skill_id,
+        )
+
+    def test_runtime_requires_safety_gate_and_valid_capacity(self):
+        with self.assertRaises(TypeError):
+            ActionRuntime(object())
+        for size in (0, -1, True, 1.5):
+            with self.subTest(size=size):
+                with self.assertRaises(ValueError):
+                    ActionRuntime(self.gate, size)
+
+    def test_pause_clears_queue_and_cancels_active_skill(self):
+        session = self.runtime.begin_skill("open_app")
+        self.assertTrue(self.runtime.submit(self.proposal("open_app")))
+        self.assertEqual(self.runtime.queued_count, 1)
+
+        self.assertTrue(self.runtime.pause())
+        self.assertTrue(session.cancelled)
+        self.assertIsNone(self.runtime.active_skill_id)
+        self.assertEqual(self.runtime.queued_count, 0)
+        self.assertTrue(self.runtime.is_paused)
+
+    def test_resume_does_not_restore_old_actions_or_skill(self):
+        session = self.runtime.begin_skill("open_app")
+        self.runtime.submit(self.proposal("open_app"))
+        self.runtime.pause()
+        self.runtime.resume()
+
+        self.assertFalse(session.cancelled is False)
+        self.assertEqual(self.runtime.queued_count, 0)
+        self.assertIsNone(self.runtime.active_skill_id)
+        self.assertIsNone(self.runtime.execute_next("pong", lambda _ctx: None))
+
+    def test_submit_is_rejected_while_paused(self):
+        self.runtime.pause()
+        self.assertFalse(self.runtime.submit(self.proposal()))
+
+    def test_skill_actions_require_matching_active_skill(self):
+        self.assertFalse(self.runtime.submit(self.proposal("not_started")))
+        self.runtime.begin_skill("navigation")
+        self.assertFalse(self.runtime.submit(self.proposal("other_skill")))
+        self.assertTrue(self.runtime.submit(self.proposal("navigation")))
+
+    def test_only_one_skill_can_be_active(self):
+        self.runtime.begin_skill("first")
+        with self.assertRaises(RuntimeError):
+            self.runtime.begin_skill("second")
+
+    def test_cancel_skill_removes_only_its_queued_actions(self):
+        session = self.runtime.begin_skill("skill_a")
+        self.runtime.submit(self.proposal("skill_a"))
+        self.runtime.submit(self.proposal())
+        self.assertTrue(self.runtime.cancel_skill("skill_a"))
+        self.assertTrue(session.cancelled)
+        self.assertEqual(self.runtime.queued_count, 1)
+        self.assertFalse(self.runtime.cancel_skill("skill_a"))
+
+    def test_complete_skill_discards_remaining_skill_actions(self):
+        self.runtime.begin_skill("skill_a")
+        self.runtime.submit(self.proposal("skill_a"))
+        self.runtime.submit(self.proposal())
+        self.assertTrue(self.runtime.complete_skill("skill_a"))
+        self.assertEqual(self.runtime.queued_count, 1)
+        self.assertIsNone(self.runtime.active_skill_id)
+
+    def test_queue_capacity_is_enforced(self):
+        for _ in range(3):
+            self.assertTrue(self.runtime.submit(self.proposal()))
+        self.assertFalse(self.runtime.submit(self.proposal()))
+        self.assertEqual(self.runtime.queued_count, 3)
+
+    def test_execute_next_runs_one_action(self):
+        calls = []
+        self.runtime.submit(self.proposal())
+        self.runtime.submit(self.proposal())
+        result = self.runtime.execute_next(
+            "pong", lambda context: calls.append(context.proposal.action_id) or "ok"
+        )
+        self.assertTrue(result[0].allowed)
+        self.assertEqual(result[1], "ok")
+        self.assertEqual(len(calls), 1)
+        self.assertEqual(self.runtime.queued_count, 1)
+
+    def test_wrong_active_app_is_rejected_by_safety_gate(self):
+        self.runtime.submit(self.proposal())
+        decision, result = self.runtime.execute_next("chess", lambda _ctx: "bad")
+        self.assertFalse(decision.allowed)
+        self.assertIsNone(result)
+
+    def test_off_during_running_skill_cancels_executor_context(self):
+        session = self.runtime.begin_skill("long_skill")
+        self.runtime.submit(self.proposal("long_skill"))
+        entered = threading.Event()
+        release = threading.Event()
+        observed_cancel = threading.Event()
+        output = []
+
+        def executor(context):
+            entered.set()
+            release.wait(1.0)
+            if context.cancelled:
+                observed_cancel.set()
+            context.raise_if_cancelled()
+            return "unexpected"
+
+        worker = threading.Thread(
+            target=lambda: output.append(self.runtime.execute_next("pong", executor))
+        )
+        worker.start()
+        self.assertTrue(entered.wait(1.0))
+        self.runtime.pause()
+        self.assertTrue(session.cancelled)
+        release.set()
+        worker.join(1.0)
+
+        self.assertFalse(worker.is_alive())
+        self.assertTrue(observed_cancel.is_set())
+        self.assertFalse(output[0][0].allowed)
+        self.assertEqual(output[0][0].reason, "cancelled_during_execution")
+
+    def test_off_between_dequeue_and_execution_prevents_executor(self):
+        self.runtime.submit(self.proposal())
+        # Pausing before execute_next starts leaves no runnable queued work.
+        self.runtime.pause()
+        calls = []
+        self.assertIsNone(
+            self.runtime.execute_next("pong", lambda _ctx: calls.append(True))
+        )
+        self.assertEqual(calls, [])
+
+    def test_begin_skill_rejects_blank_id_and_paused_state(self):
+        for skill_id in ("", "  "):
+            with self.subTest(skill_id=skill_id):
+                with self.assertRaises(ValueError):
+                    self.runtime.begin_skill(skill_id)
+        self.runtime.pause()
+        with self.assertRaises(RuntimeError):
+            self.runtime.begin_skill("skill")
+
+    def test_execute_next_returns_none_for_empty_queue(self):
+        self.assertIsNone(self.runtime.execute_next("pong", lambda _ctx: None))
+
+
+if __name__ == "__main__":
+    unittest.main()
