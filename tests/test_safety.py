@@ -293,6 +293,20 @@ class SafetyGateTests(unittest.TestCase):
         self.assertIsNone(result)
         self.assertEqual(self.gate.active_execution_count, 0)
 
+
+    def test_execute_rejects_invalid_external_cancellation_sources(self):
+        with self.assertRaises(TypeError):
+            self.gate.execute(
+                self.proposal(), "pong", lambda _context: None,
+                external_cancel_events=None,
+            )
+        with self.assertRaises(TypeError):
+            self.gate.execute(
+                self.proposal(), "pong", lambda _context: None,
+                external_cancel_events=(object(),),
+            )
+        self.assertEqual(self.gate.active_execution_count, 0)
+
     def test_execute_rejects_non_proposal(self):
         with self.assertRaises(TypeError):
             self.gate.execute(object(), "pong", lambda _context: None)
