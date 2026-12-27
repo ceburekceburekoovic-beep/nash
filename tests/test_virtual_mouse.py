@@ -76,12 +76,28 @@ class VirtualMouseStateTests(unittest.TestCase):
         self.assertIsNone(self.mouse.cursor_pos)
         self.assertEqual(self.mouse.pressed_buttons, frozenset())
 
-    def test_invalid_button_is_rejected(self):
-        for button in ("", "LEFT", "wheel", None, True):
-            with self.subTest(button=button):
-                with self.assertRaises(VirtualMouseError) as raised:
-                    self.mouse.button_down(1, 2, button)
-                self.assertEqual(raised.exception.code, "invalid_mouse_button")
+    def test_invalid_button_is_rejected_by_down_and_up(self):
+        for operation in (self.mouse.button_down, self.mouse.button_up):
+            for button in ("", "LEFT", "wheel", None, True):
+                with self.subTest(operation=operation.__name__, button=button):
+                    with self.assertRaises(VirtualMouseError) as raised:
+                        operation(1, 2, button)
+                    self.assertEqual(raised.exception.code, "invalid_mouse_button")
+
+    def test_down_and_up_reject_invalid_coordinates_without_state_change(self):
+        for operation in (self.mouse.button_down, self.mouse.button_up):
+            for point, expected_code in (
+                ((True, 1), "invalid_coordinate"),
+                ((1.5, 1), "invalid_coordinate"),
+                ((-1, 1), "out_of_bounds"),
+                ((1280, 1), "out_of_bounds"),
+            ):
+                with self.subTest(operation=operation.__name__, point=point):
+                    with self.assertRaises(VirtualMouseError) as raised:
+                        operation(*point, "left")
+                    self.assertEqual(raised.exception.code, expected_code)
+                    self.assertIsNone(self.mouse.cursor_pos)
+                    self.assertEqual(self.mouse.pressed_buttons, frozenset())
 
     def test_release_all_buttons_is_deterministic_and_idempotent(self):
         self.mouse.button_down(1, 2, "right")
@@ -116,29 +132,29 @@ class WorkspaceProjectionTests(unittest.TestCase):
         self.assertTrue(result.inside)
         self.assertEqual((result.local_x, result.local_y), (960, 540))
 
-    def test_4_by_3_widget_rejects_top_and_bottom_letterbox_bars(self):
-        top_bar = project_workspace_to_widget(640, 89, (0, 0, 800, 600))
-        content = project_workspace_to_widget(640, 90, (0, 0, 800, 600))
-        bottom_content = project_workspace_to_widget(640, 629, (0, 0, 800, 600))
-        bottom_bar = project_workspace_to_widget(640, 630, (0, 0, 800, 600))
+    def test_4_by_3_widget_maps_workspace_inside_letterboxed_content(self):
+        top_left = project_workspace_to_widget(0, 0, (0, 0, 800, 600))
+        center = project_workspace_to_widget(640, 360, (0, 0, 800, 600))
+        bottom_right = project_workspace_to_widget(1279, 719, (0, 0, 800, 600))
 
-        self.assertFalse(top_bar.inside)
-        self.assertEqual((top_bar.local_x, top_bar.local_y), (400, 74))
-        self.assertTrue(content.inside)
-        self.assertEqual((content.local_x, content.local_y), (400, 75))
-        self.assertTrue(bottom_content.inside)
-        self.assertFalse(bottom_bar.inside)
+        self.assertTrue(top_left.inside)
+        self.assertEqual((top_left.local_x, top_left.local_y), (0, 75))
+        self.assertTrue(center.inside)
+        self.assertEqual((center.local_x, center.local_y), (400, 300))
+        self.assertTrue(bottom_right.inside)
+        self.assertEqual((bottom_right.local_x, bottom_right.local_y), (799, 524))
 
-    def test_ultrawide_widget_rejects_left_and_right_pillarbox_bars(self):
-        left_bar = project_workspace_to_widget(150, 360, (0, 0, 2100, 900))
-        content = project_workspace_to_widget(153, 360, (0, 0, 2100, 900))
-        right_content = project_workspace_to_widget(1127, 360, (0, 0, 2100, 900))
-        right_bar = project_workspace_to_widget(1128, 360, (0, 0, 2100, 900))
+    def test_ultrawide_widget_maps_workspace_inside_pillarboxed_content(self):
+        top_left = project_workspace_to_widget(0, 0, (0, 0, 2100, 900))
+        center = project_workspace_to_widget(640, 360, (0, 0, 2100, 900))
+        bottom_right = project_workspace_to_widget(1279, 719, (0, 0, 2100, 900))
 
-        self.assertFalse(left_bar.inside)
-        self.assertTrue(content.inside)
-        self.assertTrue(right_content.inside)
-        self.assertFalse(right_bar.inside)
+        self.assertTrue(top_left.inside)
+        self.assertEqual((top_left.local_x, top_left.local_y), (250, 0))
+        self.assertTrue(center.inside)
+        self.assertEqual((center.local_x, center.local_y), (1050, 450))
+        self.assertTrue(bottom_right.inside)
+        self.assertEqual((bottom_right.local_x, bottom_right.local_y), (1849, 899))
 
     def test_widget_origin_does_not_leak_into_local_coordinates(self):
         result = project_workspace_to_widget(640, 360, (250, -40, 800, 600))
@@ -170,7 +186,7 @@ class WorkspaceProjectionTests(unittest.TestCase):
                         1, 1, (0, 0, 1280, 720), workspace
                     )
 
-    def test_invalid_workspace_coordinates_return_outside(self):
+    def test_invalid_workspace_coordinates_fail_closed(self):
         invalid_points = (
             (-1, 0),
             (0, -1),
@@ -190,7 +206,7 @@ class WorkspaceProjectionTests(unittest.TestCase):
                 self.assertIsNone(result.local_x)
                 self.assertIsNone(result.local_y)
 
-    def test_custom_workspace_size_is_supported(self):
+    def test_custom_workspace_size_maps_into_contain_content(self):
         result = project_workspace_to_widget(
             50, 25, (0, 0, 200, 100), workspace=(100, 50)
         )

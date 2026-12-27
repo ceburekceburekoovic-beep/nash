@@ -1,9 +1,8 @@
 """Qt-independent virtual mouse state and workspace projection.
 
-The logical workspace covers the complete target widget rectangle. When the
-widget aspect ratio differs from the workspace aspect ratio, the active
-workspace image is centered using contain; coordinates landing in the
-resulting letterbox/pillarbox bars are reported as outside.
+The logical workspace is rendered inside the target widget with contain
+scaling. The image is centered and preserves its aspect ratio; letterbox and
+pillarbox bars are not part of the virtual workspace and cannot be targeted.
 """
 
 from __future__ import annotations
@@ -29,9 +28,9 @@ class VirtualMouseError(ValueError):
 class ProjectionResult:
     """Projection into widget-local coordinates.
 
-    local_x and local_y are populated for valid workspace coordinates,
-    including points that land in letterbox bars. Consumers must check
-    inside before dispatching an input event.
+    Coordinates are None when the source point is invalid. For a valid
+    workspace point, contain projection always places the result inside the
+    rendered content rectangle, never in letterbox/pillarbox bars.
     """
 
     local_x: int | None
@@ -132,16 +131,18 @@ def project_workspace_to_widget(
     widget_rect: tuple[int, int, int, int],
     workspace: tuple[int, int] = DEFAULT_WORKSPACE,
 ) -> ProjectionResult:
-    """Map a workspace point to widget-local coordinates using contain.
+    """Map a workspace pixel to widget-local coordinates using contain.
 
     widget_rect is (left, top, width, height) in the parent coordinate system.
-    The returned coordinates are local to the widget, so its left/top offset
-    is validated but not added to the result.
+    Its origin is validated as an integer pair but is not added to the result:
+    returned coordinates are local to the widget.
 
-    The logical workspace is normalized across the complete widget rectangle.
-    The active workspace image is centered inside that rectangle while
-    preserving aspect ratio. A point in the resulting bars has inside=False
-    and must not be sent to a Qt input target.
+    The workspace is scaled uniformly to fit inside the widget and centered.
+    Pixel centers are mapped into that content rectangle, so valid workspace
+    points can never target letterbox/pillarbox bars.
+
+    Invalid workspace coordinates return (None, None, False). Invalid
+    workspace dimensions or widget rectangles raise ValueError.
     """
     _validate_size_pair(workspace, "workspace")
     if (
@@ -169,13 +170,6 @@ def project_workspace_to_widget(
     ):
         return ProjectionResult(None, None, False)
 
-    # Map the logical point to the full widget rectangle using pixel centers.
-    # Fractions avoid edge errors caused by floating-point rounding.
-    point_x = Fraction((2 * x + 1) * widget_width, 2 * workspace_width)
-    point_y = Fraction((2 * y + 1) * widget_height, 2 * workspace_height)
-    local_x = point_x.numerator // point_x.denominator
-    local_y = point_y.numerator // point_y.denominator
-
     scale = min(
         Fraction(widget_width, workspace_width),
         Fraction(widget_height, workspace_height),
@@ -185,11 +179,24 @@ def project_workspace_to_widget(
     content_left = (widget_width - content_width) / 2
     content_top = (widget_height - content_height) / 2
 
+    # Map source pixel centers into the uniformly scaled content rectangle.
+    mapped_x = content_left + Fraction(2 * x + 1, 2 * workspace_width) * content_width
+    mapped_y = content_top + Fraction(2 * y + 1, 2 * workspace_height) * content_height
+
+    local_x = mapped_x.numerator // mapped_x.denominator
+    local_y = mapped_y.numerator // mapped_y.denominator
+
+    # Defensive fail-closed check; valid source points mathematically lie
+    # inside the content rectangle.
     inside = (
-        content_left <= point_x < content_left + content_width
-        and content_top <= point_y < content_top + content_height
+        content_left <= mapped_x < content_left + content_width
+        and content_top <= mapped_y < content_top + content_height
+        and 0 <= local_x < widget_width
+        and 0 <= local_y < widget_height
     )
-    return ProjectionResult(local_x, local_y, inside)
+    if not inside:
+        return ProjectionResult(None, None, False)
+    return ProjectionResult(local_x, local_y, True)
 
 
 def _validate_size_pair(value: tuple[int, int], name: str) -> None:
