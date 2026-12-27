@@ -313,6 +313,62 @@ class ActionRuntimeTests(unittest.TestCase):
         self.assertFalse(worker.is_alive())
         self.assertTrue(output[0][0].allowed)
 
+
+    def test_runtime_resume_waits_for_direct_gate_execution(self):
+        proposal = self.proposal()
+        entered = threading.Event()
+        release = threading.Event()
+        output = []
+
+        def executor(context):
+            entered.set()
+            release.wait(1.0)
+            context.raise_if_cancelled()
+
+        worker = threading.Thread(
+            target=lambda: output.append(self.gate.execute(proposal, "pong", executor))
+        )
+        worker.start()
+        self.assertTrue(entered.wait(1.0))
+
+        self.runtime.pause()
+        self.assertFalse(self.runtime.resume())
+        self.assertTrue(self.runtime.is_paused)
+
+        release.set()
+        worker.join(1.0)
+        self.assertFalse(worker.is_alive())
+        self.assertEqual(self.gate.active_execution_count, 0)
+        self.assertTrue(self.runtime.resume())
+        self.assertFalse(self.runtime.is_paused)
+        self.assertFalse(output[0][0].allowed)
+
+    def test_executor_failure_releases_runtime_and_allows_resume(self):
+        self.runtime.submit(self.proposal())
+        decision, result = self.runtime.execute_next(
+            "pong", lambda _context: (_ for _ in ()).throw(RuntimeError("failure"))
+        )
+        self.assertFalse(decision.allowed)
+        self.assertEqual(decision.reason, "execution_failed")
+        self.assertIsNone(result)
+        self.assertEqual(self.runtime.queued_count, 0)
+        self.assertEqual(self.gate.active_execution_count, 0)
+
+        self.runtime.pause()
+        self.assertTrue(self.runtime.resume())
+
+    def test_submit_rejects_non_proposal(self):
+        with self.assertRaises(TypeError):
+            self.runtime.submit(object())
+
+    def test_execute_next_rejects_non_callable_executor_without_leaking_slot(self):
+        self.runtime.submit(self.proposal())
+        with self.assertRaises(TypeError):
+            self.runtime.execute_next("pong", None)
+        self.assertEqual(self.runtime.queued_count, 0)
+        self.assertEqual(self.runtime._inflight_cancellations, {})
+        self.assertEqual(self.gate.active_execution_count, 0)
+
     def test_execute_next_returns_none_for_empty_queue(self):
         self.assertIsNone(self.runtime.execute_next("pong", lambda _ctx: None))
 
