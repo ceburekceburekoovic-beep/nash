@@ -120,6 +120,9 @@ class ActionRuntime:
             session = self._active_skill
             if session is None or session.skill_id != skill_id:
                 return False
+            # Completing a skill invalidates any action still running under
+            # that session; completion must not leave a late action alive.
+            session.cancel_event.set()
             self._active_skill = None
             self._queue = deque(
                 proposal
@@ -133,22 +136,32 @@ class ActionRuntime:
         if not isinstance(proposal, ActionProposal):
             raise TypeError("proposal must be an ActionProposal")
 
+        # Snapshot mutable payload data at enqueue time, not later when an
+        # executor finally dequeues the proposal.
+        queued_proposal = ActionProposal(
+            app_id=proposal.app_id,
+            action_type=proposal.action_type,
+            payload=proposal.payload,
+            action_id=proposal.action_id,
+            skill_id=proposal.skill_id,
+        )
+
         with self._lock:
             if self._safety_gate.is_paused:
                 return False
             if len(self._queue) >= self._max_queue_size:
                 return False
 
-            if proposal.skill_id is not None:
+            if queued_proposal.skill_id is not None:
                 session = self._active_skill
                 if (
                     session is None
                     or session.cancelled
-                    or session.skill_id != proposal.skill_id
+                    or session.skill_id != queued_proposal.skill_id
                 ):
                     return False
 
-            self._queue.append(proposal)
+            self._queue.append(queued_proposal)
             return True
 
     def execute_next(
