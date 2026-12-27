@@ -116,15 +116,13 @@ class NashCoordinator:
     def stop(self, timeout: float | None = 1.0) -> bool:
         """Stop scheduling, activate OFF, and wait up to timeout for the clock."""
         with self._lock:
-            was_running = self._running
             self._running = False
             self._generation += 1
             self._pending_tick = False
             self._pending_generation = None
 
         self._runtime.pause()
-        stopped = self._clock.stop(timeout=timeout)
-        return stopped if was_running or self._clock.is_running else stopped
+        return self._clock.stop(timeout=timeout)
 
     def pause(self) -> bool:
         """Activate OFF and discard pending actions without stopping cognition."""
