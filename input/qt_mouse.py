@@ -12,6 +12,7 @@ from typing import Final
 from PySide6.QtCore import QCoreApplication, QEvent, QPoint, QPointF, QThread, Qt
 from PySide6.QtGui import QMouseEvent
 from PySide6.QtWidgets import QApplication, QWidget
+from shiboken6 import isValid
 
 from .virtual_mouse import (
     MOUSE_BUTTONS,
@@ -34,8 +35,9 @@ class QtVirtualMouseAdapter:
 
     The root widget is the active application widget in Nash's own window.
     Coordinates are projected from the fixed logical workspace into that
-    widget. A press captures its receiving child until all buttons are up,
-    matching normal Qt mouse-grab behavior for a click/drag sequence.
+    widget. A press captures its receiving child until all buttons are up.
+    If the captured C++ QWidget is destroyed, the gesture is aborted: no
+    release event is redirected to another widget.
     """
 
     def __init__(self, state: VirtualMouseState | None = None) -> None:
@@ -45,6 +47,8 @@ class QtVirtualMouseAdapter:
         self._grab_root: weakref.ReferenceType[QWidget] | None = None
         self._grab_target: weakref.ReferenceType[QWidget] | None = None
         self._last_projected_pos: tuple[int, int] | None = None
+        self._grab_generation = 0
+        self._grab_lost = False
 
     @property
     def state(self) -> VirtualMouseState:
@@ -60,16 +64,14 @@ class QtVirtualMouseAdapter:
 
     def move_to(self, root: QWidget, x: int, y: int) -> tuple[int, int]:
         self._assert_gui_thread()
+        self._raise_if_grab_lost()
         point = self._project(root, x, y)
+        target = self._resolve_target(root, point)
         self._state.move_to(x, y)
         self._last_projected_pos = point
-        target = self._resolve_target(root, point)
         try:
             self._send_mouse_event(
-                root,
-                target,
-                point,
-                QEvent.Type.MouseMove,
+                root, target, point, QEvent.Type.MouseMove,
                 Qt.MouseButton.NoButton,
                 self._qt_buttons(self._state.pressed_buttons),
             )
@@ -82,21 +84,17 @@ class QtVirtualMouseAdapter:
         self, root: QWidget, x: int, y: int, button: str
     ) -> tuple[int, int]:
         self._assert_gui_thread()
+        self._raise_if_grab_lost()
         point = self._project(root, x, y)
         target = self._resolve_target(root, point)
         self._state.button_down(x, y, button)
         self._last_projected_pos = point
         if self._grab_target is None:
-            self._grab_root = weakref.ref(root)
-            self._grab_target = weakref.ref(target)
+            self._begin_grab(root, target)
         try:
             self._send_mouse_event(
-                root,
-                target,
-                point,
-                QEvent.Type.MouseButtonPress,
-                _BUTTONS[button],
-                self._qt_buttons(self._state.pressed_buttons),
+                root, target, point, QEvent.Type.MouseButtonPress,
+                _BUTTONS[button], self._qt_buttons(self._state.pressed_buttons),
             )
         except RuntimeError:
             self._reset_without_events()
@@ -107,18 +105,15 @@ class QtVirtualMouseAdapter:
         self, root: QWidget, x: int, y: int, button: str
     ) -> tuple[int, int]:
         self._assert_gui_thread()
+        self._raise_if_grab_lost()
         point = self._project(root, x, y)
         target = self._resolve_target(root, point)
         self._state.button_up(x, y, button)
         self._last_projected_pos = point
         try:
             self._send_mouse_event(
-                root,
-                target,
-                point,
-                QEvent.Type.MouseButtonRelease,
-                _BUTTONS[button],
-                self._qt_buttons(self._state.pressed_buttons),
+                root, target, point, QEvent.Type.MouseButtonRelease,
+                _BUTTONS[button], self._qt_buttons(self._state.pressed_buttons),
             )
         except RuntimeError:
             self._reset_without_events()
@@ -130,10 +125,9 @@ class QtVirtualMouseAdapter:
     def release_all_buttons(self) -> tuple[str, ...]:
         """Release held Qt buttons even when normal action authorization is OFF.
 
-        This is an emergency cleanup path for OFF, application switches, and
-        shutdown. It is idempotent and always clears the model state. The last
-        projected widget-local position is reused, even if the widget has
-        since been resized or hidden.
+        This emergency cleanup path is safe after a widget has been hidden or
+        destroyed. A destroyed grab target has already invalidated the logical
+        gesture, so this method then returns an empty tuple.
         """
         self._assert_gui_thread()
         released = self._state.release_all_buttons()
@@ -145,24 +139,20 @@ class QtVirtualMouseAdapter:
                 for index, name in enumerate(released):
                     remaining = frozenset(released[index + 1 :])
                     self._send_mouse_event(
-                        root,
-                        target,
-                        point,
-                        QEvent.Type.MouseButtonRelease,
-                        _BUTTONS[name],
-                        self._qt_buttons(remaining),
+                        root, target, point, QEvent.Type.MouseButtonRelease,
+                        _BUTTONS[name], self._qt_buttons(remaining),
                     )
         except RuntimeError:
-            # The target may have been destroyed by Qt during window teardown.
-            # The logical state is already clear, so cleanup remains fail-safe.
+            # Qt may destroy a C++ widget between validity checking and delivery.
             pass
         finally:
             self._clear_grab()
+            self._grab_lost = False
         return released
 
     def _project(self, root: QWidget, x: int, y: int) -> tuple[int, int]:
-        if not isinstance(root, QWidget):
-            raise TypeError("root must be a QWidget")
+        if not isinstance(root, QWidget) or not isValid(root):
+            raise VirtualMouseError("target_unavailable", "The root widget no longer exists")
         if not root.isVisible() or not root.isEnabled():
             raise VirtualMouseError(
                 "target_unavailable",
@@ -176,11 +166,60 @@ class QtVirtualMouseAdapter:
         return result.local_x, result.local_y
 
     def _resolve_target(self, root: QWidget, point: tuple[int, int]) -> QWidget:
-        grabbed = self._dereference(self._grab_target)
-        if self._state.pressed_buttons and grabbed is not None:
-            return grabbed
+        if self._state.pressed_buttons:
+            grabbed_root = self._dereference(self._grab_root)
+            grabbed_target = self._dereference(self._grab_target)
+            if grabbed_root is None or grabbed_target is None:
+                self._invalidate_lost_grab()
+                raise VirtualMouseError(
+                    "grab_target_lost",
+                    "The captured widget was destroyed during a mouse gesture",
+                )
+            if grabbed_root is not root:
+                raise VirtualMouseError(
+                    "grab_root_mismatch",
+                    "A held mouse gesture cannot move to another root widget",
+                )
+            return grabbed_target
         child = root.childAt(QPoint(*point))
         return child if child is not None else root
+
+    def _begin_grab(self, root: QWidget, target: QWidget) -> None:
+        self._grab_generation += 1
+        generation = self._grab_generation
+        self._grab_root = weakref.ref(root)
+        self._grab_target = weakref.ref(target)
+        self._grab_lost = False
+        root.destroyed.connect(
+            lambda *_args, token=generation: self._on_grab_widget_destroyed(token)
+        )
+        if target is not root:
+            target.destroyed.connect(
+                lambda *_args, token=generation: self._on_grab_widget_destroyed(token)
+            )
+
+    def _on_grab_widget_destroyed(self, generation: int) -> None:
+        if generation != self._grab_generation:
+            return
+        if self._state.pressed_buttons:
+            self._state.release_all_buttons()
+            self._grab_lost = True
+        self._grab_root = None
+        self._grab_target = None
+        self._last_projected_pos = None
+
+    def _invalidate_lost_grab(self) -> None:
+        self._state.release_all_buttons()
+        self._clear_grab()
+        self._grab_lost = True
+
+    def _raise_if_grab_lost(self) -> None:
+        if self._grab_lost:
+            self._grab_lost = False
+            raise VirtualMouseError(
+                "grab_target_lost",
+                "The captured widget was destroyed during a mouse gesture",
+            )
 
     def _send_mouse_event(
         self,
@@ -191,13 +230,13 @@ class QtVirtualMouseAdapter:
         button: Qt.MouseButton,
         buttons: Qt.MouseButton,
     ) -> None:
+        if not isValid(root) or not isValid(target):
+            raise RuntimeError("Cannot deliver a mouse event to a destroyed QWidget")
         root_position = QPoint(*root_point)
         local_position = target.mapFrom(root, root_position)
         window_position = target.mapTo(root.window(), local_position)
         global_position = target.mapToGlobal(local_position)
         if event_type == QEvent.Type.MouseMove:
-            # QWidget suppresses hover moves by default when mouse tracking is
-            # disabled. Virtual movement must remain observable without a press.
             target.setMouseTracking(True)
         event = QMouseEvent(
             event_type,
@@ -222,15 +261,21 @@ class QtVirtualMouseAdapter:
     def _dereference(
         reference: weakref.ReferenceType[QWidget] | None,
     ) -> QWidget | None:
-        return reference() if reference is not None else None
+        widget = reference() if reference is not None else None
+        if widget is None or not isValid(widget):
+            return None
+        return widget
 
     def _clear_grab(self) -> None:
+        self._grab_generation += 1
         self._grab_root = None
         self._grab_target = None
+        self._last_projected_pos = None
 
     def _reset_without_events(self) -> None:
         self._state.release_all_buttons()
         self._clear_grab()
+        self._grab_lost = False
 
     @staticmethod
     def _assert_gui_thread() -> None:
@@ -238,4 +283,6 @@ class QtVirtualMouseAdapter:
         if app is None:
             raise RuntimeError("A QCoreApplication must exist before mouse injection")
         if QThread.currentThread() != app.thread():
-            raise RuntimeError("Virtual mouse events must be delivered on the Qt application thread")
+            raise RuntimeError(
+                "Virtual mouse events must be delivered on the Qt application thread"
+            )

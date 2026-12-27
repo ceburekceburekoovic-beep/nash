@@ -7,6 +7,7 @@ os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 try:
     from PySide6.QtCore import QEvent, QPoint, Qt
     from PySide6.QtWidgets import QApplication, QWidget
+    from shiboken6 import isValid
 except ImportError:
     QApplication = None
 
@@ -59,8 +60,15 @@ class QtVirtualMouseAdapterTests(unittest.TestCase):
 
     def tearDown(self):
         self.mouse.release_all_buttons()
-        self.root.close()
-        self.root.deleteLater()
+        if isValid(self.root):
+            self.root.close()
+            self.root.deleteLater()
+            self.app.sendPostedEvents(None, QEvent.Type.DeferredDelete)
+            self.app.processEvents()
+
+    def _destroy_deferred(self, widget):
+        widget.deleteLater()
+        self.app.sendPostedEvents(None, QEvent.Type.DeferredDelete)
         self.app.processEvents()
 
     def test_move_is_delivered_to_widget_under_virtual_cursor(self):
@@ -77,7 +85,6 @@ class QtVirtualMouseAdapterTests(unittest.TestCase):
         self.mouse.button_down(self.root, 150, 150, "left")
         self.mouse.move_to(self.root, 500, 500)
         self.mouse.button_up(self.root, 500, 500, "left")
-
         self.assertEqual(
             [entry[0] for entry in self.child.received],
             [
@@ -96,7 +103,6 @@ class QtVirtualMouseAdapterTests(unittest.TestCase):
     def test_release_all_sends_release_and_clears_state(self):
         self.mouse.button_down(self.root, 150, 150, "right")
         self.mouse.button_down(self.root, 160, 160, "left")
-
         self.assertEqual(self.mouse.release_all_buttons(), ("left", "right"))
         self.assertEqual(self.mouse.pressed_buttons, frozenset())
         releases = [
@@ -110,17 +116,48 @@ class QtVirtualMouseAdapterTests(unittest.TestCase):
         self.assertEqual(releases[1][3], Qt.MouseButton.NoButton)
         self.assertEqual(self.mouse.release_all_buttons(), ())
 
-    def test_release_all_still_clears_state_when_root_is_hidden(self):
+    def test_destroyed_child_aborts_gesture_without_releasing_to_neighbor(self):
+        neighbor = RecordingWidget(self.root)
+        neighbor.setGeometry(100, 100, 200, 200)
+        self.mouse.button_down(self.root, 150, 150, "left")
+        self._destroy_deferred(self.child)
+        self.assertFalse(isValid(self.child))
+
+        with self.assertRaises(VirtualMouseError) as raised:
+            self.mouse.button_up(self.root, 150, 150, "left")
+        self.assertEqual(raised.exception.code, "grab_target_lost")
+        self.assertEqual(self.mouse.pressed_buttons, frozenset())
+        self.assertEqual(neighbor.received, [])
+        self.assertEqual(self.mouse.release_all_buttons(), ())
+
+        self.mouse.move_to(self.root, 150, 150)
+        self.assertEqual(len(neighbor.received), 1)
+        self.assertEqual(neighbor.received[0][0], QEvent.Type.MouseMove)
+
+    def test_destroyed_root_makes_release_all_safe_and_idempotent(self):
+        self.mouse.button_down(self.root, 150, 150, "left")
+        root = self.root
+        self._destroy_deferred(root)
+        self.assertFalse(isValid(root))
+        self.assertEqual(self.mouse.release_all_buttons(), ())
+        self.assertEqual(self.mouse.release_all_buttons(), ())
+        self.assertEqual(self.mouse.pressed_buttons, frozenset())
+
+    def test_hidden_root_rejects_button_up_and_allows_emergency_release(self):
         self.mouse.button_down(self.root, 150, 150, "left")
         self.root.hide()
+        with self.assertRaises(VirtualMouseError) as raised:
+            self.mouse.button_up(self.root, 150, 150, "left")
+        self.assertEqual(raised.exception.code, "target_unavailable")
+        self.assertEqual(self.mouse.pressed_buttons, frozenset({"left"}))
         self.assertEqual(self.mouse.release_all_buttons(), ("left",))
         self.assertEqual(self.mouse.pressed_buttons, frozenset())
+        self.assertEqual(self.mouse.release_all_buttons(), ())
 
     def test_invalid_down_and_up_do_not_change_state(self):
         with self.assertRaises(VirtualMouseError):
             self.mouse.button_down(self.root, True, 10, "left")
         self.assertEqual(self.mouse.pressed_buttons, frozenset())
-
         with self.assertRaises(VirtualMouseError):
             self.mouse.button_up(self.root, 10, 10, "left")
         self.assertEqual(self.mouse.pressed_buttons, frozenset())
@@ -133,17 +170,14 @@ class QtVirtualMouseAdapterTests(unittest.TestCase):
 
     def test_calls_from_non_gui_thread_are_rejected(self):
         errors = []
-
         def call_from_worker():
             try:
                 self.mouse.move_to(self.root, 10, 10)
             except Exception as error:
                 errors.append(error)
-
         worker = threading.Thread(target=call_from_worker)
         worker.start()
         worker.join(timeout=1.0)
-
         self.assertFalse(worker.is_alive())
         self.assertEqual(len(errors), 1)
         self.assertIsInstance(errors[0], RuntimeError)
