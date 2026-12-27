@@ -285,6 +285,34 @@ class ActionRuntimeTests(unittest.TestCase):
         self.assertFalse(output[0][0].allowed)
         self.assertEqual(output[0][0].reason, "cancelled_during_execution")
 
+
+    def test_runtime_does_not_execute_two_actions_concurrently(self):
+        self.runtime.submit(self.proposal())
+        self.runtime.submit(self.proposal())
+        entered = threading.Event()
+        release = threading.Event()
+        output = []
+
+        def executor(_context):
+            entered.set()
+            release.wait(1.0)
+            return "first"
+
+        worker = threading.Thread(
+            target=lambda: output.append(self.runtime.execute_next("pong", executor))
+        )
+        worker.start()
+        self.assertTrue(entered.wait(1.0))
+
+        second = self.runtime.execute_next("pong", lambda _ctx: "second")
+        self.assertIsNone(second)
+        self.assertEqual(self.runtime.queued_count, 1)
+
+        release.set()
+        worker.join(1.0)
+        self.assertFalse(worker.is_alive())
+        self.assertTrue(output[0][0].allowed)
+
     def test_execute_next_returns_none_for_empty_queue(self):
         self.assertIsNone(self.runtime.execute_next("pong", lambda _ctx: None))
 
