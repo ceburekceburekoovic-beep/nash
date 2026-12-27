@@ -68,6 +68,7 @@ class NashSession(QObject):
 
     def set_input_root(self, root: QWidget | None) -> None:
         """Bind Nash's virtual mouse to its own active application widget."""
+        self._assert_gui_thread()
         if root is not None and (
             not isinstance(root, QWidget) or not isValid(root)
         ):
@@ -195,6 +196,21 @@ class NashSession(QObject):
         if proposal.app_id != active_app_id:
             raise ActionRejected("Unsupported application", code="app_mismatch")
 
+        payload = proposal.payload
+        x, y = payload.get("x"), payload.get("y")
+        button = payload.get("button", "left")
+        if (
+            isinstance(x, bool) or not isinstance(x, int)
+            or isinstance(y, bool) or not isinstance(y, int)
+        ):
+            raise ActionRejected(
+                "Mouse coordinates must be integer pixels",
+                code="invalid_coordinate",
+            )
+        if proposal.action_type in {"click", "mouse_click", "mouse_down", "mouse_up"}:
+            if not isinstance(button, str) or button not in {"left", "middle", "right"}:
+                raise ActionRejected("Invalid mouse button", code="invalid_mouse_button")
+
         root = self._input_root()
         if root is None:
             raise ActionRejected(
@@ -202,47 +218,66 @@ class NashSession(QObject):
                 code="target_unavailable",
             )
 
-        payload = proposal.payload
-        x, y = payload["x"], payload["y"]
-        button = payload.get("button", "left")
+        is_move = proposal.action_type in {"move", "mouse_move"}
+        is_click = proposal.action_type in {"click", "mouse_click"}
+        point: tuple[int, int] | None = None
+        click_started = False
         try:
             context.raise_if_cancelled()
-            if proposal.action_type in {"move", "mouse_move"}:
+            if is_move:
                 point = self.virtual_mouse.move_to(root, x, y)
             elif proposal.action_type == "mouse_down":
                 point = self.virtual_mouse.button_down(root, x, y, button)
             elif proposal.action_type == "mouse_up":
                 point = self.virtual_mouse.button_up(root, x, y, button)
-            else:
+            elif is_click:
                 point = self.virtual_mouse.button_down(root, x, y, button)
+                click_started = button in self.virtual_mouse.pressed_buttons
                 context.raise_if_cancelled()
                 self.virtual_mouse.button_up(root, x, y, button)
+                click_started = button in self.virtual_mouse.pressed_buttons
+            else:
+                raise ActionRejected("Unsupported mouse action", code="invalid_action")
 
             context.raise_if_cancelled()
             if self._active_app_snapshot() != (proposal.app_id, proposal.app_epoch):
-                self.virtual_mouse.release_all_buttons()
                 raise ActionRejected("Application view changed", code="stale_epoch")
         except ActionCancelled:
-            self.virtual_mouse.release_all_buttons()
+            raise
+        except ActionRejected:
             raise
         except VirtualMouseError as error:
-            if self.virtual_mouse.pressed_buttons:
-                self.virtual_mouse.release_all_buttons()
             raise ActionRejected(str(error), code=error.code) from error
-        except ActionRejected:
-            self.virtual_mouse.release_all_buttons()
+        except Exception as error:
+            if is_click:
+                raise ActionRejected(
+                    "Mouse click was interrupted before completion",
+                    code="mouse_click_interrupted",
+                ) from error
             raise
-        except Exception:
-            if self.virtual_mouse.pressed_buttons:
-                self.virtual_mouse.release_all_buttons()
-            raise
+        finally:
+            # A click is one logical operation: never leave its own button
+            # held if cancellation or an exception occurs between press/release.
+            if is_click and (
+                click_started or button in self.virtual_mouse.pressed_buttons
+            ):
+                if button in self.virtual_mouse.pressed_buttons:
+                    try:
+                        self.virtual_mouse.button_up(root, x, y, button)
+                    except Exception:
+                        # If Qt invalidated the captured target, the adapter may
+                        # already have reset its logical state. Only use the
+                        # emergency all-buttons path while this click's button
+                        # is still recorded as pressed.
+                        if button in self.virtual_mouse.pressed_buttons:
+                            self.virtual_mouse.release_all_buttons()
 
         return {
             "status": proposal.action_type,
             "app_id": proposal.app_id,
             "x": x,
             "y": y,
-            "button": button if proposal.action_type not in {"move", "mouse_move"} else None,
+            "button": button if not is_move else None,
             "local_x": point[0],
             "local_y": point[1],
         }
@@ -267,20 +302,26 @@ class NashSession(QObject):
             return self._active_app_id, self._app_epoch
 
     def set_active_app(self, app_id: str | None) -> None:
+        self._assert_gui_thread()
         if self._closed:
             return
+        # The mouse adapter is GUI-thread confined. Keep the generation
+        # transition and emergency release in one critical section so no
+        # observer can pair a new epoch with a pre-transition held gesture.
         with self._app_state_lock:
             if app_id == self._active_app_id:
                 return
-        self.virtual_mouse.release_all_buttons()
-        with self._app_state_lock:
-            if app_id == self._active_app_id:
-                return
+            self.virtual_mouse.release_all_buttons()
             self._active_app_id = app_id
             self._app_epoch += 1
         self.status_changed.emit()
 
+    def _assert_gui_thread(self) -> None:
+        if QThread.currentThread() != self.thread():
+            raise RuntimeError("NashSession GUI state must be changed on its Qt thread")
+
     def set_enabled(self, enabled: bool) -> bool:
+        self._assert_gui_thread()
         if self._closed:
             return False
         changed = self.coordinator.resume() if enabled else self.coordinator.pause()
@@ -303,6 +344,7 @@ class NashSession(QObject):
         self.event_received.emit(event)
 
     def shutdown(self) -> None:
+        self._assert_gui_thread()
         if self._closed:
             return
         self._closed = True
