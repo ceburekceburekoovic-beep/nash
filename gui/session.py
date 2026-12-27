@@ -3,11 +3,11 @@ from __future__ import annotations
 import logging
 from typing import Any
 
-from PySide6.QtCore import QObject, Signal
+from PySide6.QtCore import QObject, QThread, Signal
 
 from core.coordinator import NashCoordinator
 from core.event_bus import Event
-from core.safety import ActionExecutionContext
+from core.safety import ActionExecutionContext, ActionProposal, ActionRejected
 from .apps.context import ApplicationContext
 from .apps.notes import NotesDocument
 from .apps.tic_tac_toe import TicTacToeGame
@@ -47,11 +47,43 @@ class NashSession(QObject):
         for event_type in ("action.executed", "action.rejected", "coordinator.error"):
             self.coordinator.event_bus.subscribe(event_type, self._on_event)
 
-    @staticmethod
-    def _execute_virtual_action(context: ActionExecutionContext) -> dict[str, Any]:
-        """Placeholder executor; app-specific action routing is added separately."""
+    def queue_tic_tac_toe_move(self, index: int, player: str) -> bool:
+        """Queue one Nash move; execution remains gated by the next UI tick."""
+        if self._closed:
+            return False
+        proposal = ActionProposal(
+            app_id="tic_tac_toe",
+            action_type="app_action",
+            payload={"command": "play", "index": index, "player": player},
+        )
+        return self.coordinator.submit_action(proposal)
+
+    def _execute_virtual_action(self, context: ActionExecutionContext) -> dict[str, Any]:
+        """Execute one app command on the owning Qt thread."""
+        if QThread.currentThread() != self.thread():
+            raise RuntimeError("Virtual app actions must execute on the session Qt thread")
+
         context.raise_if_cancelled()
-        return {"status": "virtual_executor_not_connected"}
+        proposal = context.proposal
+        if proposal.app_id != "tic_tac_toe":
+            raise ActionRejected("Unsupported application")
+        if proposal.action_type != "app_action":
+            raise ActionRejected("Unsupported action type")
+
+        payload = proposal.payload
+        if set(payload) != {"command", "index", "player"} or payload["command"] != "play":
+            raise ActionRejected("Unsupported tic-tac-toe command")
+
+        if not self.tic_tac_toe_game.play(payload["index"], payload["player"]):
+            raise ActionRejected("Tic-tac-toe move is no longer valid")
+
+        return {
+            "status": "move_applied",
+            "app_id": proposal.app_id,
+            "index": payload["index"],
+            "player": payload["player"],
+            "moves": self.tic_tac_toe_game.snapshot.moves,
+        }
 
     def start(self) -> None:
         if self._closed:
