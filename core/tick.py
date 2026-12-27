@@ -15,8 +15,8 @@ class CognitiveTick:
     """Runs the cognitive clock on a dedicated, restartable background thread.
 
     Event handlers execute synchronously on this worker thread. GUI handlers
-    must therefore marshal widget updates onto the GUI thread (for example,
-    with a queued Qt signal) rather than touching widgets directly.
+    must marshal widget updates onto the GUI thread (for example, with a
+    queued Qt signal) rather than touching widgets directly.
     """
 
     def __init__(
@@ -90,6 +90,7 @@ class CognitiveTick:
         started_at = time.monotonic()
         next_deadline = started_at + self._interval
         previous_emitted_at = started_at
+        pending_missed_intervals = 0
 
         try:
             while not self._stop_event.is_set():
@@ -106,33 +107,36 @@ class CognitiveTick:
                     self._tick_index += 1
                     tick_index = self._tick_index
 
-                # Emit one tick only. If this cycle is late, skip elapsed
-                # deadlines instead of producing a burst of catch-up ticks.
-                following_deadline = next_deadline + self._interval
-                missed_intervals = 0
-                if following_deadline <= emitted_at:
-                    missed_intervals = (
-                        int((emitted_at - following_deadline) // self._interval)
-                        + 1
-                    )
-                    following_deadline += missed_intervals * self._interval
-
                 payload: dict[str, Any] = {
                     "tick_index": tick_index,
                     "dt_seconds": dt_seconds,
                     "drift_seconds": drift,
-                    "missed_intervals": missed_intervals,
+                    "missed_intervals": pending_missed_intervals,
                     "scheduled_at": next_deadline,
                     "emitted_at": emitted_at,
                 }
                 try:
                     self._bus.emit("cognitive.tick", self._source, payload)
                 except Exception:
-                    # A faulty subscriber or bus must not silently kill the
-                    # clock; the failure is logged and the next deadline runs.
+                    # A faulty bus must not silently kill the clock.
                     logger.exception("Failed to publish cognitive.tick")
 
                 previous_emitted_at = emitted_at
+                following_deadline = next_deadline + self._interval
+
+                # EventBus dispatch is synchronous. Account for time spent in
+                # subscribers too, so a slow handler cannot trigger a burst
+                # of immediate catch-up ticks on the next loop iteration.
+                completed_at = time.monotonic()
+                pending_missed_intervals = 0
+                if following_deadline <= completed_at:
+                    pending_missed_intervals = (
+                        int((completed_at - following_deadline) // self._interval)
+                        + 1
+                    )
+                    following_deadline += (
+                        pending_missed_intervals * self._interval
+                    )
                 next_deadline = following_deadline
         except Exception:
             logger.exception("Unexpected CognitiveTick worker failure")
