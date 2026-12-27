@@ -43,6 +43,9 @@ class ActionRuntime:
         self._queue: deque[ActionProposal] = deque()
         self._active_skill: SkillSession | None = None
         self._inflight_cancellations: dict[Event, str | None] = {}
+        # A dequeued action reserves its slot until execution finishes. This
+        # guarantees it can be restored if SafetyGate reports busy.
+        self._reserved_queue_slots = 0
         self._lock = RLock()
 
     @property
@@ -81,6 +84,8 @@ class ActionRuntime:
             # Do not resume while an executor from the previous ON epoch is
             # still unwinding. This prevents old work overlapping new work.
             if self._inflight_cancellations:
+                return False
+            if self._safety_gate.active_execution_count:
                 return False
             return self._safety_gate.set_paused(False)
 
@@ -151,7 +156,7 @@ class ActionRuntime:
         with self._lock:
             if self._safety_gate.is_paused:
                 return False
-            if len(self._queue) >= self._max_queue_size:
+            if len(self._queue) + self._reserved_queue_slots >= self._max_queue_size:
                 return False
 
             if queued_proposal.skill_id is not None:
@@ -176,7 +181,11 @@ class ActionRuntime:
             raise TypeError("executor must be callable")
 
         with self._lock:
-            if self._safety_gate.is_paused or self._inflight_cancellations:
+            if (
+                self._safety_gate.is_paused
+                or self._inflight_cancellations
+                or self._safety_gate.active_execution_count
+            ):
                 return None
 
             proposal: ActionProposal | None = None
@@ -207,6 +216,7 @@ class ActionRuntime:
             # can now cancel it even if it has not entered SafetyGate.execute.
             runtime_cancel_event = Event()
             self._inflight_cancellations[runtime_cancel_event] = proposal.skill_id
+            self._reserved_queue_slots += 1
 
         cancellation_sources = [runtime_cancel_event]
         if skill_session is not None:
@@ -234,10 +244,11 @@ class ActionRuntime:
                     if (
                         not self._safety_gate.is_paused
                         and skill_still_valid
-                        and len(self._queue) < self._max_queue_size
+                        and self._reserved_queue_slots > 0
                     ):
                         self._queue.appendleft(proposal)
             return decision, result
         finally:
             with self._lock:
                 self._inflight_cancellations.pop(runtime_cancel_event, None)
+                self._reserved_queue_slots -= 1
