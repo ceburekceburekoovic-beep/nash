@@ -93,8 +93,6 @@ class NashSession(QObject):
         player = payload["player"]
         if snapshot.finished:
             raise ActionRejected("The game has finished", code="game_finished")
-        if player != snapshot.current_player:
-            raise ActionRejected("It is not this player's turn", code="wrong_turn")
         if (
             isinstance(index, bool)
             or not isinstance(index, int)
@@ -103,6 +101,8 @@ class NashSession(QObject):
             raise ActionRejected("Invalid board cell", code="invalid_move")
         if snapshot.board[index] is not None:
             raise ActionRejected("The selected cell is occupied", code="cell_occupied")
+        if player != snapshot.current_player:
+            raise ActionRejected("It is not this player's turn", code="wrong_turn")
         if not self.tic_tac_toe_game.play(index, player):
             raise ActionRejected("Move is no longer valid", code="invalid_move")
 

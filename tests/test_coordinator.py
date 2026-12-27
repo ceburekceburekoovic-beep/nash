@@ -87,9 +87,9 @@ class NashCoordinatorTests(unittest.TestCase):
 
         def provider():
             self.coordinator._on_cognitive_tick(self.tick(99))
-            return original_provider()
+            return original_provider(), self.active_epoch
 
-        self.coordinator._active_app_provider = provider
+        self.coordinator._active_app_snapshot_provider = provider
         self.coordinator._on_cognitive_tick(self.tick(1))
         self.ui_callbacks.pop(0)()
         self.assertEqual(self.coordinator.dropped_tick_count, 1)
@@ -233,9 +233,9 @@ class NashCoordinatorTests(unittest.TestCase):
     def test_active_app_provider_error_is_reported_without_sticking_processing(self):
         errors = []
         self.bus.subscribe("coordinator.error", errors.append)
-        self.coordinator._active_app_provider = lambda: (_ for _ in ()).throw(
-            RuntimeError("provider failed")
-        )
+        self.coordinator._active_app_snapshot_provider = lambda: (
+            _ for _ in ()
+        ).throw(RuntimeError("provider failed"))
         self.coordinator.start()
         self.coordinator.resume()
         self.coordinator.submit_action(self.proposal())
@@ -245,7 +245,9 @@ class NashCoordinatorTests(unittest.TestCase):
         self.assertEqual(errors[0].payload["stage"], "active_app_provider")
         self.assertEqual(errors[0].payload["error_type"], "RuntimeError")
         self.assertEqual(self.coordinator.queued_count, 1)
-        self.coordinator._active_app_provider = lambda: "pong"
+        self.coordinator._active_app_snapshot_provider = lambda: (
+            self.active_app, self.active_epoch
+        )
         self.coordinator._on_cognitive_tick(self.tick(2))
         self.ui_callbacks.pop(0)()
         self.assertEqual(len(self.calls), 1)
