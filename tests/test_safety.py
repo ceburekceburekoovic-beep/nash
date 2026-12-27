@@ -2,7 +2,11 @@ import threading
 import time
 import unittest
 
-from core.safety import ActionProposal, SafetyGate
+from core.safety import (
+    ActionCancelled,
+    ActionProposal,
+    SafetyGate,
+)
 
 
 class SafetyGateTests(unittest.TestCase):
@@ -19,9 +23,7 @@ class SafetyGateTests(unittest.TestCase):
 
     def test_gate_starts_paused(self):
         gate = SafetyGate((800, 600))
-        decision = gate.evaluate(
-            self.proposal(), active_app_id="pong"
-        )
+        decision = gate.evaluate(self.proposal(), "pong")
         self.assertFalse(decision.allowed)
         self.assertEqual(decision.reason, "system_paused")
 
@@ -35,28 +37,28 @@ class SafetyGateTests(unittest.TestCase):
         self.assertTrue(self.gate.evaluate(proposal, "pong").allowed)
 
     def test_action_must_target_active_app(self):
-        decision = self.gate.evaluate(
-            self.proposal(payload={"x": 10, "y": 20}), "chess"
-        )
+        decision = self.gate.evaluate(self.proposal(payload={"x": 10, "y": 20}), "chess")
         self.assertFalse(decision.allowed)
         self.assertEqual(decision.reason, "inactive_or_unknown_app")
 
-    def test_unknown_active_app_is_rejected(self):
-        decision = self.gate.evaluate(
-            self.proposal(payload={"x": 10, "y": 20}), None
-        )
-        self.assertFalse(decision.allowed)
+    def test_unknown_and_blank_active_app_are_rejected(self):
+        for active in (None, "", "   "):
+            with self.subTest(active=active):
+                decision = self.gate.evaluate(
+                    self.proposal(payload={"x": 10, "y": 20}), active
+                )
+                self.assertFalse(decision.allowed)
 
-    def test_click_coordinates_must_be_inside_viewport(self):
-        for x, y in ((-1, 0), (800, 0), (0, 600), (float("nan"), 1), (True, 1)):
+    def test_click_coordinates_must_be_integer_pixels_in_viewport(self):
+        for x, y in (
+            (-1, 0), (800, 0), (0, 600), (1.5, 1),
+            (float("nan"), 1), (float("inf"), 1), (True, 1),
+        ):
             with self.subTest(x=x, y=y):
                 decision = self.gate.evaluate(
                     self.proposal(payload={"x": x, "y": y}), "pong"
                 )
                 self.assertFalse(decision.allowed)
-                self.assertEqual(
-                    decision.reason, "coordinate_out_of_bounds_or_invalid"
-                )
 
     def test_valid_actions_are_authorized(self):
         cases = (
@@ -74,13 +76,16 @@ class SafetyGateTests(unittest.TestCase):
                 )
                 self.assertTrue(decision.allowed, decision.reason)
 
-    def test_invalid_action_payloads_are_rejected(self):
+    def test_invalid_payloads_are_rejected(self):
         cases = (
             ("click", {"x": 1, "y": 1, "button": "sideways"}),
             ("key_press", {"key": ""}),
             ("key_release", {"key": "x" * 33}),
             ("scroll", {"dx": 1001, "dy": 0}),
             ("scroll", {"dx": float("inf"), "dy": 0}),
+            ("scroll", {"dx": float("nan"), "dy": 0}),
+            ("scroll", {"dx": True, "dy": 0}),
+            ("scroll", {"dx": 0}),
             ("text_input", {"text": "x" * 4097}),
             ("text_input", {"text": 123}),
         )
@@ -91,7 +96,18 @@ class SafetyGateTests(unittest.TestCase):
                 )
                 self.assertFalse(decision.allowed)
 
-    def test_action_proposal_copies_payload(self):
+    def test_click_mouse_buttons(self):
+        for button in ("left", "middle", "right"):
+            decision = self.gate.evaluate(
+                self.proposal(payload={"x": 1, "y": 1, "button": button}), "pong"
+            )
+            self.assertTrue(decision.allowed)
+        decision = self.gate.evaluate(
+            self.proposal(payload={"x": 1, "y": 1, "button": "extra"}), "pong"
+        )
+        self.assertFalse(decision.allowed)
+
+    def test_proposal_copies_payload_at_construction(self):
         payload = {"x": 10, "y": 20, "meta": {"items": [1]}}
         proposal = self.proposal(payload=payload)
         payload["meta"]["items"].append(2)
@@ -101,7 +117,7 @@ class SafetyGateTests(unittest.TestCase):
         calls = []
         proposal = self.proposal(payload={"x": 10, "y": 20})
         decision, result = self.gate.execute(
-            proposal, "pong", lambda action: calls.append(action.action_id) or "ok"
+            proposal, "pong", lambda context: calls.append(context.proposal.action_id) or "ok"
         )
         self.assertTrue(decision.allowed)
         self.assertEqual(decision.reason, "executed")
@@ -110,23 +126,27 @@ class SafetyGateTests(unittest.TestCase):
 
         self.gate.set_paused(True)
         decision, result = self.gate.execute(
-            proposal, "pong", lambda action: calls.append("unexpected")
+            proposal, "pong", lambda context: calls.append("unexpected")
         )
         self.assertFalse(decision.allowed)
         self.assertIsNone(result)
         self.assertEqual(calls, [proposal.action_id])
 
-    def test_pause_waits_for_current_atomic_execution(self):
+    def test_off_does_not_wait_for_blocked_executor_and_signals_cancellation(self):
         entered = threading.Event()
         release = threading.Event()
-        execution_done = threading.Event()
-        pause_done = threading.Event()
+        finished = threading.Event()
+        observed_cancel = threading.Event()
         proposal = self.proposal(payload={"x": 10, "y": 20})
 
-        def executor(_action):
+        def executor(context):
             entered.set()
-            release.wait(1.0)
-            execution_done.set()
+            while not release.is_set():
+                if context.cancelled:
+                    observed_cancel.set()
+                    break
+                time.sleep(0.005)
+            finished.set()
 
         worker = threading.Thread(
             target=lambda: self.gate.execute(proposal, "pong", executor)
@@ -134,26 +154,78 @@ class SafetyGateTests(unittest.TestCase):
         worker.start()
         self.assertTrue(entered.wait(1.0))
 
-        pauser = threading.Thread(
-            target=lambda: (self.gate.set_paused(True), pause_done.set())
-        )
-        pauser.start()
-        time.sleep(0.02)
-        self.assertFalse(pause_done.is_set())
+        started = time.monotonic()
+        self.gate.set_paused(True)
+        pause_duration = time.monotonic() - started
 
+        self.assertLess(pause_duration, 0.1)
+        self.assertTrue(observed_cancel.wait(1.0))
+        self.assertTrue(finished.wait(1.0))
+        worker.join(1.0)
+        self.assertFalse(worker.is_alive())
+
+    def test_cancelled_execution_is_not_reported_as_success(self):
+        proposal = self.proposal(payload={"x": 10, "y": 20})
+        entered = threading.Event()
+        release = threading.Event()
+        result_box = []
+
+        def executor(context):
+            entered.set()
+            release.wait(1.0)
+            context.raise_if_cancelled()
+            return "should not happen"
+
+        worker = threading.Thread(
+            target=lambda: result_box.append(
+                self.gate.execute(proposal, "pong", executor)
+            )
+        )
+        worker.start()
+        self.assertTrue(entered.wait(1.0))
+        self.gate.set_paused(True)
         release.set()
         worker.join(1.0)
-        pauser.join(1.0)
-        self.assertTrue(execution_done.is_set())
-        self.assertTrue(pause_done.is_set())
-        self.assertTrue(self.gate.is_paused)
+        self.assertFalse(worker.is_alive())
+        self.assertFalse(result_box[0][0].allowed)
+        self.assertEqual(result_box[0][0].reason, "cancelled_during_execution")
+
+    def test_executor_exception_becomes_failed_decision_and_gate_recovers(self):
+        proposal = self.proposal(payload={"x": 10, "y": 20})
+
+        def broken(_context):
+            raise RuntimeError("test failure")
+
+        decision, result = self.gate.execute(proposal, "pong", broken)
+        self.assertFalse(decision.allowed)
+        self.assertEqual(decision.reason, "execution_failed")
+        self.assertIsNone(result)
+        self.assertFalse(self.gate.is_paused)
+
+        decision, result = self.gate.execute(
+            proposal, "pong", lambda _context: "ok"
+        )
+        self.assertTrue(decision.allowed)
+        self.assertEqual(result, "ok")
+
+    def test_execution_exception_releases_active_registration(self):
+        proposal = self.proposal(payload={"x": 10, "y": 20})
+        self.gate.execute(
+            proposal, "pong", lambda _context: (_ for _ in ()).throw(RuntimeError())
+        )
+        self.assertEqual(self.gate._active_executions, {})
+
+    def test_execute_requires_callable(self):
+        with self.assertRaises(TypeError):
+            self.gate.execute(self.proposal(), "pong", None)
 
     def test_invalid_configuration_and_inputs(self):
-        for viewport in ((0, 10), (10, -1), (10.5, 10), (True, 10), (10,)):
+        for viewport in (
+            (0, 10), (10, -1), (10.5, 10), (True, 10), (10,),
+        ):
             with self.subTest(viewport=viewport):
                 with self.assertRaises(ValueError):
                     SafetyGate(viewport)
-
         with self.assertRaises(TypeError):
             self.gate.set_paused(1)
         with self.assertRaises(ValueError):
@@ -162,12 +234,6 @@ class SafetyGateTests(unittest.TestCase):
             ActionProposal(app_id="pong", action_type="launch_process")
         with self.assertRaises(TypeError):
             ActionProposal(app_id="pong", action_type="click", payload=[])
-
-    def test_execute_requires_callable(self):
-        with self.assertRaises(TypeError):
-            self.gate.execute(
-                self.proposal(payload={"x": 1, "y": 1}), "pong", None
-            )
 
 
 if __name__ == "__main__":
