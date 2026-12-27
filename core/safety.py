@@ -61,10 +61,14 @@ class ActionExecutionContext:
 
     proposal: ActionProposal
     cancel_event: Event
+    external_cancel_event: Event | None = None
 
     @property
     def cancelled(self) -> bool:
-        return self.cancel_event.is_set()
+        return self.cancel_event.is_set() or (
+            self.external_cancel_event is not None
+            and self.external_cancel_event.is_set()
+        )
 
     def raise_if_cancelled(self) -> None:
         if self.cancelled:
@@ -147,6 +151,8 @@ class SafetyGate:
         proposal: ActionProposal,
         active_app_id: str | None,
         executor: ActionExecutor,
+        *,
+        external_cancel_event: Event | None = None,
     ) -> tuple[SafetyDecision, Any | None]:
         """Authorize, then run outside the lock with cooperative cancellation.
 
@@ -174,7 +180,9 @@ class SafetyGate:
 
             execution_id = str(uuid4())
             self._active_executions[execution_id] = cancel_event
-            context = ActionExecutionContext(proposal, cancel_event)
+            context = ActionExecutionContext(
+                proposal, cancel_event, external_cancel_event
+            )
 
         try:
             context.raise_if_cancelled()
