@@ -250,6 +250,39 @@ class SafetyGateTests(unittest.TestCase):
         self.assertTrue(self.gate.set_paused(False))
         self.assertFalse(self.gate.is_paused)
 
+
+    def test_gate_rejects_concurrent_executor(self):
+        proposal = self.proposal(payload={"x": 10, "y": 20})
+        entered = threading.Event()
+        release = threading.Event()
+        first_result = []
+
+        def blocking_executor(_context):
+            entered.set()
+            release.wait(1.0)
+            return "first"
+
+        worker = threading.Thread(
+            target=lambda: first_result.append(
+                self.gate.execute(proposal, "pong", blocking_executor)
+            )
+        )
+        worker.start()
+        self.assertTrue(entered.wait(1.0))
+
+        second_decision, second_result = self.gate.execute(
+            proposal, "pong", lambda _context: "second"
+        )
+        self.assertFalse(second_decision.allowed)
+        self.assertEqual(second_decision.reason, "execution_in_progress")
+        self.assertIsNone(second_result)
+
+        release.set()
+        worker.join(1.0)
+        self.assertFalse(worker.is_alive())
+        self.assertTrue(first_result[0][0].allowed)
+        self.assertEqual(self.gate.active_execution_count, 0)
+
     def test_active_execution_count_returns_to_zero_after_executor_error(self):
         proposal = self.proposal(payload={"x": 10, "y": 20})
         decision, result = self.gate.execute(
