@@ -16,28 +16,29 @@ if QApplication is not None:
     from gui.session import NashSession
 
 
-class MouseRecordingWidget(QWidget):
-    def __init__(self, parent=None):
-        super().__init__(parent)
-        self.received = []
+if QApplication is not None:
+    class MouseRecordingWidget(QWidget):
+        def __init__(self, parent=None):
+            super().__init__(parent)
+            self.received = []
 
-    def mouseMoveEvent(self, event):
-        self.received.append(
-            ("move", event.position().toPoint(), threading.get_ident())
-        )
-        event.accept()
+        def mouseMoveEvent(self, event):
+            self.received.append(
+                ("move", event.position().toPoint(), threading.get_ident())
+            )
+            event.accept()
 
-    def mousePressEvent(self, event):
-        self.received.append(
-            ("down", event.position().toPoint(), threading.get_ident())
-        )
-        event.accept()
+        def mousePressEvent(self, event):
+            self.received.append(
+                ("down", event.position().toPoint(), threading.get_ident())
+            )
+            event.accept()
 
-    def mouseReleaseEvent(self, event):
-        self.received.append(
-            ("up", event.position().toPoint(), threading.get_ident())
-        )
-        event.accept()
+        def mouseReleaseEvent(self, event):
+            self.received.append(
+                ("up", event.position().toPoint(), threading.get_ident())
+            )
+            event.accept()
 
 
 @unittest.skipIf(QApplication is None, "PySide6 is not installed")
