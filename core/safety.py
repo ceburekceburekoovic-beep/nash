@@ -182,6 +182,10 @@ class SafetyGate:
                 return self._decision(
                     False, "system_paused", proposal, active_app_id
                 ), None
+            if self._active_executions:
+                return self._decision(
+                    False, "execution_in_progress", proposal, active_app_id
+                ), None
             if not self._valid_active_app(proposal, active_app_id):
                 return self._decision(
                     False, "inactive_or_unknown_app", proposal, active_app_id
