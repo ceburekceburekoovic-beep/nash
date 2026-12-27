@@ -13,6 +13,7 @@ if QApplication is not None:
     from gui.main_window import NashMainWindow
     from gui.apps.context import ApplicationContext
     from gui.apps.notes import NotesDocument
+    from gui.apps.tic_tac_toe import TicTacToeGame
     from gui.apps.registry import ApplicationRegistry, create_default_registry
 else:
     Qt = None
@@ -56,7 +57,10 @@ class MainWindowTests(unittest.TestCase):
             self.active_app_id = None
             self.shutdown_called = False
             self.notes_document = NotesDocument()
-            self.application_context = ApplicationContext(self.notes_document)
+            self.tic_tac_toe_game = TicTacToeGame()
+            self.application_context = ApplicationContext(
+                self.notes_document, self.tic_tac_toe_game
+            )
             self.application_registry = create_default_registry()
 
         def set_active_app(self, app_id):
@@ -163,6 +167,30 @@ class MainWindowTests(unittest.TestCase):
         user_window.deleteLater()
         nash_window.deleteLater()
 
+    def test_tic_tac_toe_is_shared_between_both_windows(self):
+        session = self.FakeSession()
+        user_window = NashMainWindow(session, "user")
+        nash_window = NashMainWindow(session, "nash")
+
+        user_window.app_list.setCurrentItem(
+            self._find_app(user_window, "tic_tac_toe")
+        )
+
+        self.assertEqual(user_window.active_app_label.text(), "Крестики-нолики")
+        self.assertEqual(nash_window.active_app_label.text(), "Крестики-нолики")
+        user_window._workspace_widget.cells[0].click()
+
+        self.assertEqual(session.tic_tac_toe_game.snapshot.board[0], "X")
+        self.assertEqual(nash_window._workspace_widget.cells[0].text(), "X")
+        self.assertEqual(nash_window._workspace_widget.status_label.text(), "Ход: O")
+
+        nash_window._workspace_widget.cells[4].click()
+        self.assertEqual(session.tic_tac_toe_game.snapshot.board[4], "O")
+        self.assertEqual(user_window._workspace_widget.cells[4].text(), "O")
+
+        user_window.deleteLater()
+        nash_window.deleteLater()
+
     def test_registry_rejects_whitespace_only_identifiers_and_titles(self):
         registry = ApplicationRegistry()
         factory = lambda _context, parent: QWidget(parent)
@@ -171,6 +199,8 @@ class MainWindowTests(unittest.TestCase):
             registry.register("   ", "Valid title", factory)
         with self.assertRaises(ValueError):
             registry.register("valid_id", "   ", factory)
+        with self.assertRaises(ValueError):
+            registry.register(" notes ", "Заметки", factory)
 
     def test_workspace_widgets_have_workspace_panel_as_parent(self):
         session = self.FakeSession()
