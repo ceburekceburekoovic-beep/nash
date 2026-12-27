@@ -42,7 +42,7 @@ class ActionRuntime:
         self._max_queue_size = max_queue_size
         self._queue: deque[ActionProposal] = deque()
         self._active_skill: SkillSession | None = None
-        self._inflight_cancellations: set[Event] = set()
+        self._inflight_cancellations: dict[Event, str | None] = {}
         self._lock = RLock()
 
     @property
@@ -92,6 +92,11 @@ class ActionRuntime:
                 raise RuntimeError("Cannot start a skill while Nash is paused")
             if self._active_skill is not None:
                 raise RuntimeError("A skill is already active")
+            if any(
+                active_skill_id is not None
+                for active_skill_id in self._inflight_cancellations.values()
+            ):
+                raise RuntimeError("A previous skill action is still stopping")
             session = SkillSession(skill_id=skill_id)
             self._active_skill = session
             return session
@@ -201,7 +206,7 @@ class ActionRuntime:
             # Register this execution before releasing the runtime lock. OFF
             # can now cancel it even if it has not entered SafetyGate.execute.
             runtime_cancel_event = Event()
-            self._inflight_cancellations.add(runtime_cancel_event)
+            self._inflight_cancellations[runtime_cancel_event] = proposal.skill_id
 
         cancellation_sources = [runtime_cancel_event]
         if skill_session is not None:
@@ -216,4 +221,4 @@ class ActionRuntime:
             )
         finally:
             with self._lock:
-                self._inflight_cancellations.discard(runtime_cancel_event)
+                self._inflight_cancellations.pop(runtime_cancel_event, None)
