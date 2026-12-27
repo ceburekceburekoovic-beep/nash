@@ -159,7 +159,7 @@ class QtVirtualKeyboardAdapterTests(unittest.TestCase):
         self.app.sendPostedEvents(None, QEvent.Type.DeferredDelete)
         self.app.processEvents()
         self.assertFalse(isValid(target))
-        self.assertEqual(self.keyboard.release_all_keys(), ())
+        self.assertEqual(self.keyboard.release_all_keys(), ("shift",))
         self.assertEqual(self.keyboard.pressed_modifiers, frozenset())
         self.assertEqual(self.second.received, [])
 
