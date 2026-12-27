@@ -119,6 +119,10 @@ class QtVirtualMouseAdapterTests(unittest.TestCase):
     def test_destroyed_child_aborts_gesture_without_releasing_to_neighbor(self):
         neighbor = RecordingWidget(self.root)
         neighbor.setGeometry(100, 100, 200, 200)
+        neighbor.show()
+        self.app.processEvents()
+        self.assertIs(self.root.childAt(QPoint(150, 150)), neighbor)
+
         self.mouse.button_down(self.root, 150, 150, "left")
         self._destroy_deferred(self.child)
         self.assertFalse(isValid(self.child))
@@ -170,11 +174,13 @@ class QtVirtualMouseAdapterTests(unittest.TestCase):
 
     def test_calls_from_non_gui_thread_are_rejected(self):
         errors = []
+
         def call_from_worker():
             try:
                 self.mouse.move_to(self.root, 10, 10)
             except Exception as error:
                 errors.append(error)
+
         worker = threading.Thread(target=call_from_worker)
         worker.start()
         worker.join(timeout=1.0)
