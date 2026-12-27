@@ -23,7 +23,7 @@ from input.virtual_mouse import VirtualMouseError
 
 logger = logging.getLogger("nash.gui.session")
 
-_MOUSE_ACTIONS = frozenset({"mouse_move", "mouse_down", "mouse_up", "mouse_click"})
+_MOUSE_ACTIONS = frozenset({"move", "click", "mouse_move", "mouse_down", "mouse_up", "mouse_click"})
 
 
 class NashSession(QObject):
@@ -200,7 +200,7 @@ class NashSession(QObject):
         button = payload.get("button", "left")
         try:
             context.raise_if_cancelled()
-            if proposal.action_type == "mouse_move":
+            if proposal.action_type in {"move", "mouse_move"}:
                 point = self.virtual_mouse.move_to(root, x, y)
             elif proposal.action_type == "mouse_down":
                 point = self.virtual_mouse.button_down(root, x, y, button)
@@ -235,7 +235,7 @@ class NashSession(QObject):
             "app_id": proposal.app_id,
             "x": x,
             "y": y,
-            "button": button if proposal.action_type != "mouse_move" else None,
+            "button": button if proposal.action_type not in {"move", "mouse_move"} else None,
             "local_x": point[0],
             "local_y": point[1],
         }
