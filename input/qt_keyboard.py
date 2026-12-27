@@ -144,10 +144,14 @@ class QtVirtualKeyboardAdapter:
                 for key in released:
                     if key in MODIFIERS:
                         remaining_modifiers.discard(key)
-                    self._send_key_event(
-                        target, QEvent.Type.KeyRelease, key, False,
-                        frozenset(remaining_modifiers),
-                    )
+                    try:
+                        self._send_key_event(
+                            target, QEvent.Type.KeyRelease, key, False,
+                            frozenset(remaining_modifiers),
+                        )
+                    except RuntimeError:
+                        # Keep attempting the remaining releases; never redirect.
+                        continue
         except RuntimeError:
             # Qt objects can be destroyed between validity checking and delivery.
             pass
@@ -156,8 +160,12 @@ class QtVirtualKeyboardAdapter:
         return released
 
     def _resolve_sequence_target(self, root: QWidget) -> QWidget:
-        self._validate_root(root)
         if self._grab_target is not None:
+            try:
+                self._validate_root(root)
+            except VirtualKeyboardError:
+                self.release_all_keys()
+                raise
             grabbed_root = self._dereference(self._grab_root)
             grabbed_target = self._dereference(self._grab_target)
             if grabbed_root is None or grabbed_target is None:
