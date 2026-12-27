@@ -19,11 +19,14 @@ from .apps.registry import ApplicationRegistry, create_default_registry
 from .qt_dispatch import QtUiDispatcher
 from input.qt_mouse import QtVirtualMouseAdapter
 from input.virtual_mouse import VirtualMouseError
+from input.qt_keyboard import QtVirtualKeyboardAdapter
+from input.virtual_keyboard import VirtualKeyboardError
 
 
 logger = logging.getLogger("nash.gui.session")
 
 _MOUSE_ACTIONS = frozenset({"move", "click", "mouse_move", "mouse_down", "mouse_up", "mouse_click"})
+_KEYBOARD_ACTIONS = frozenset({"key_down", "key_up", "release_all_keys"})
 
 
 class NashSession(QObject):
@@ -47,6 +50,7 @@ class NashSession(QObject):
         self._closed = False
         self._input_root_ref: weakref.ReferenceType[QWidget] | None = None
         self.virtual_mouse = QtVirtualMouseAdapter()
+        self.virtual_keyboard = QtVirtualKeyboardAdapter()
         self.notes_document = NotesDocument(self)
         self.tic_tac_toe_game = TicTacToeGame(self)
         self.application_context = ApplicationContext(
@@ -127,6 +131,33 @@ class NashSession(QObject):
     def queue_mouse_click(self, x: int, y: int, button: str = "left") -> bool:
         return self._queue_mouse_action("mouse_click", x, y, button)
 
+    def _queue_keyboard_action(self, action_type: str, key: str | None = None) -> bool:
+        """Queue one keyboard transition with an atomic app/epoch snapshot."""
+        if self._closed:
+            return False
+        app_id, app_epoch = self._active_app_snapshot()
+        if app_id is None:
+            return False
+        payload = {} if action_type == "release_all_keys" else {"key": key}
+        return self.coordinator.submit_action(
+            ActionProposal(
+                app_id=app_id,
+                action_type=action_type,
+                payload=payload,
+                app_epoch=app_epoch,
+            )
+        )
+
+    def queue_key_down(self, key: str) -> bool:
+        return self._queue_keyboard_action("key_down", key)
+
+    def queue_key_up(self, key: str) -> bool:
+        return self._queue_keyboard_action("key_up", key)
+
+    def queue_release_all_keys(self) -> bool:
+        """Queue a normal, SafetyGate-authorized keyboard release action."""
+        return self._queue_keyboard_action("release_all_keys")
+
     def queue_tic_tac_toe_move(self, index: int, player: str) -> bool:
         """Queue one Nash move; execution remains gated by the next UI tick."""
         if self._closed:
@@ -148,6 +179,8 @@ class NashSession(QObject):
         proposal = context.proposal
         if proposal.action_type in _MOUSE_ACTIONS:
             return self._execute_mouse_action(context)
+        if proposal.action_type in _KEYBOARD_ACTIONS:
+            return self._execute_keyboard_action(context)
         active_app_id, active_app_epoch = self._active_app_snapshot()
         if proposal.app_epoch is None or proposal.app_epoch != active_app_epoch:
             raise ActionRejected("Application view changed", code="stale_epoch")
@@ -184,6 +217,75 @@ class NashSession(QObject):
             "index": payload["index"],
             "player": payload["player"],
             "moves": self.tic_tac_toe_game.snapshot.moves,
+        }
+
+    def _execute_keyboard_action(
+        self, context: ActionExecutionContext
+    ) -> dict[str, Any]:
+        """Execute one authorized virtual keyboard transition in Nash's workspace."""
+        proposal = context.proposal
+        active_app_id, active_app_epoch = self._active_app_snapshot()
+        if proposal.app_epoch is None or proposal.app_epoch != active_app_epoch:
+            raise ActionRejected("Application view changed", code="stale_epoch")
+        if proposal.app_id != active_app_id:
+            raise ActionRejected("Unsupported application", code="app_mismatch")
+
+        root = self._input_root()
+        if root is None:
+            raise ActionRejected(
+                "Nash's application workspace is unavailable",
+                code="target_unavailable",
+            )
+
+        action_type = proposal.action_type
+        payload = proposal.payload
+        key = payload.get("key")
+        was_pressed = (
+            key in self.virtual_keyboard.pressed_modifiers
+            if key in {"shift", "ctrl", "alt"}
+            else key in self.virtual_keyboard.pressed_keys
+        ) if action_type in {"key_down", "key_up"} else False
+
+        context.raise_if_cancelled()
+        try:
+            if action_type == "key_down":
+                self.virtual_keyboard.key_down(root, key)
+            elif action_type == "key_up":
+                self.virtual_keyboard.key_up(root, key)
+            elif action_type == "release_all_keys":
+                self.virtual_keyboard.release_all_keys()
+            else:
+                raise ActionRejected("Unsupported keyboard action", code="invalid_action")
+
+            context.raise_if_cancelled()
+            if self._active_app_snapshot() != (proposal.app_id, proposal.app_epoch):
+                raise ActionRejected("Application view changed", code="stale_epoch")
+        except ActionCancelled:
+            # Cancellation after a newly acquired key-down must undo only this
+            # action's key. Never reset keys that were already held beforehand.
+            if (
+                action_type == "key_down"
+                and not was_pressed
+                and (
+                    key in self.virtual_keyboard.pressed_modifiers
+                    if key in {"shift", "ctrl", "alt"}
+                    else key in self.virtual_keyboard.pressed_keys
+                )
+            ):
+                try:
+                    self.virtual_keyboard.key_up(root, key)
+                except VirtualKeyboardError:
+                    # Focus loss clears the adapter's logical state and never
+                    # redirects the release to a different widget.
+                    pass
+            raise
+        except VirtualKeyboardError as error:
+            raise ActionRejected(str(error), code=error.code) from error
+
+        return {
+            "status": action_type,
+            "app_id": proposal.app_id,
+            "key": key,
         }
 
     def _execute_mouse_action(
