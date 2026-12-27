@@ -343,6 +343,46 @@ class ActionRuntimeTests(unittest.TestCase):
         self.assertFalse(self.runtime.is_paused)
         self.assertFalse(output[0][0].allowed)
 
+
+    def test_runtime_requeues_action_when_direct_gate_execution_is_active(self):
+        proposal = self.proposal()
+        self.assertTrue(self.runtime.submit(proposal))
+
+        entered = threading.Event()
+        release = threading.Event()
+        direct_result = []
+
+        def direct_executor(_context):
+            entered.set()
+            release.wait(1.0)
+            return "direct"
+
+        worker = threading.Thread(
+            target=lambda: direct_result.append(
+                self.gate.execute(self.proposal(), "pong", direct_executor)
+            )
+        )
+        worker.start()
+        self.assertTrue(entered.wait(1.0))
+
+        decision, result = self.runtime.execute_next(
+            "pong", lambda _context: "should wait"
+        )
+        self.assertFalse(decision.allowed)
+        self.assertEqual(decision.reason, "execution_in_progress")
+        self.assertIsNone(result)
+        self.assertEqual(self.runtime.queued_count, 1)
+
+        release.set()
+        worker.join(1.0)
+        self.assertFalse(worker.is_alive())
+        self.assertTrue(direct_result[0][0].allowed)
+
+        decision, result = self.runtime.execute_next("pong", lambda _ctx: "queued")
+        self.assertTrue(decision.allowed)
+        self.assertEqual(result, "queued")
+        self.assertEqual(self.runtime.queued_count, 0)
+
     def test_executor_failure_releases_runtime_and_allows_resume(self):
         self.runtime.submit(self.proposal())
         decision, result = self.runtime.execute_next(
