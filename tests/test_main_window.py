@@ -11,6 +11,9 @@ except ImportError:
 if QApplication is not None:
     from PySide6.QtCore import Qt
     from gui.main_window import NashMainWindow
+    from gui.apps.context import ApplicationContext
+    from gui.apps.notes import NotesDocument
+    from gui.apps.registry import create_default_registry
 else:
     Qt = None
     NashMainWindow = None
@@ -51,6 +54,9 @@ class MainWindowTests(unittest.TestCase):
             self.coordinator = MainWindowTests.FakeCoordinator()
             self.active_app_id = None
             self.shutdown_called = False
+            self.notes_document = NotesDocument()
+            self.application_context = ApplicationContext(self.notes_document)
+            self.application_registry = create_default_registry()
 
         def set_active_app(self, app_id):
             if app_id == self.active_app_id:
@@ -135,6 +141,37 @@ class MainWindowTests(unittest.TestCase):
         self.assertEqual(nash_window.active_app_label.text(), "Шахматы")
 
         nash_window.deleteLater()
+
+    def test_notes_app_is_mounted_and_shared_between_both_windows(self):
+        session = self.FakeSession()
+        user_window = NashMainWindow(session, "user")
+        nash_window = NashMainWindow(session, "nash")
+
+        user_window.app_list.setCurrentItem(self._find_app(user_window, "notes"))
+
+        self.assertEqual(user_window.active_app_label.text(), "Заметки")
+        self.assertEqual(nash_window.active_app_label.text(), "Заметки")
+        user_window._workspace_widget.editor.setPlainText("Проверка общей заметки")
+
+        self.assertEqual(session.notes_document.text, "Проверка общей заметки")
+        self.assertEqual(
+            nash_window._workspace_widget.editor.toPlainText(),
+            "Проверка общей заметки",
+        )
+
+        user_window.deleteLater()
+        nash_window.deleteLater()
+
+    def test_unimplemented_app_keeps_placeholder_without_failing(self):
+        session = self.FakeSession()
+        window = NashMainWindow(session, "user")
+
+        window.app_list.setCurrentItem(self._find_app(window, "chess"))
+
+        self.assertEqual(window.active_app_label.text(), "Шахматы")
+        self.assertIn("пока не подключён", window._workspace_widget.text())
+
+        window.deleteLater()
 
     def test_window_close_does_not_directly_shutdown_session(self):
         session = self.FakeSession()
