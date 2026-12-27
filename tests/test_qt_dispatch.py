@@ -4,6 +4,7 @@ import unittest
 try:
     from PySide6.QtCore import (
         QCoreApplication,
+        QObject,
         QEventLoop,
         QThread,
         QTimer,
@@ -85,6 +86,21 @@ class QtUiDispatcherTests(unittest.TestCase):
         self.assertEqual(len(errors), 1)
         self.assertIsInstance(errors[0], RuntimeError)
         self.assertIn("application thread", str(errors[0]))
+
+    def test_dispatcher_rejects_parent_from_another_thread(self):
+        parents = []
+
+        def create_parent():
+            parents.append(QObject())
+
+        worker = threading.Thread(target=create_parent)
+        worker.start()
+        worker.join(timeout=1.0)
+
+        self.assertFalse(worker.is_alive())
+        self.assertEqual(len(parents), 1)
+        with self.assertRaisesRegex(RuntimeError, "parent must belong"):
+            QtUiDispatcher(parent=parents[0])
 
     def test_coordinator_close_invalidates_callback_already_queued_by_worker(self):
         dispatcher = QtUiDispatcher()
