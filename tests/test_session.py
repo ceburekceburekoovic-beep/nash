@@ -314,6 +314,17 @@ class NashSessionTests(unittest.TestCase):
         self.assertFalse(session.coordinator.is_running)
 
 
+
+    def test_destroyed_input_root_reference_is_cleared(self):
+        session = self._live_session()
+        root, _child = self._create_mouse_root(session)
+        self._destroy_mouse_root(root)
+
+        self.assertIsNone(session._input_root())
+        self.assertIsNone(session._input_root_ref)
+
+        session.shutdown()
+
     def test_mouse_move_and_click_run_through_runtime_and_qt_adapter(self):
         session = self._live_session()
         root, child = self._create_mouse_root(session)
