@@ -39,7 +39,7 @@ class VirtualKeyboardStateTests(unittest.TestCase):
 
 
     def test_invalid_key_values_have_invalid_key_code_on_key_up(self):
-        for key in (True, False, None, 1, "", " ", "\\t", "\\n"):
+        for key in (True, False, None, 1, "", " ", "\t", "\n"):
             with self.subTest(key=key):
                 with self.assertRaises(VirtualKeyboardError) as raised:
                     self.keyboard.key_up(key)
