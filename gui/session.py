@@ -8,6 +8,9 @@ from PySide6.QtCore import QObject, Signal
 from core.coordinator import NashCoordinator
 from core.event_bus import Event
 from core.safety import ActionExecutionContext
+from .apps.context import ApplicationContext
+from .apps.notes import NotesDocument
+from .apps.registry import ApplicationRegistry, create_default_registry
 from .qt_dispatch import QtUiDispatcher
 
 
@@ -15,7 +18,7 @@ logger = logging.getLogger("nash.gui.session")
 
 
 class NashSession(QObject):
-    """Own the shared coordinator and dispatcher for all Nash windows."""
+    """Own shared services used by both user-facing windows."""
 
     status_changed = Signal()
     event_received = Signal(object)
@@ -25,6 +28,11 @@ class NashSession(QObject):
         super().__init__(parent)
         self._active_app_id: str | None = None
         self._closed = False
+        self.notes_document = NotesDocument(self)
+        self.application_context = ApplicationContext(
+            notes_document=self.notes_document
+        )
+        self.application_registry: ApplicationRegistry = create_default_registry()
         self.dispatcher = QtUiDispatcher(self)
         self.coordinator = NashCoordinator(
             (1280, 720),
@@ -38,7 +46,7 @@ class NashSession(QObject):
 
     @staticmethod
     def _execute_virtual_action(context: ActionExecutionContext) -> dict[str, Any]:
-        """Placeholder executor; real virtual-app actions are added with the app runtime."""
+        """Placeholder executor; app-specific action routing is added separately."""
         context.raise_if_cancelled()
         return {"status": "virtual_executor_not_connected"}
 
@@ -55,6 +63,8 @@ class NashSession(QObject):
     def set_active_app(self, app_id: str | None) -> None:
         if self._closed:
             return
+        if app_id is not None and not self.application_registry.contains(app_id):
+            raise KeyError(f"Unknown application: {app_id}")
         if app_id == self._active_app_id:
             return
         self._active_app_id = app_id
@@ -92,8 +102,6 @@ class NashSession(QObject):
         if stopped:
             self.dispatcher.deleteLater()
         else:
-            # Keep the dispatcher alive: an already-running worker callback may
-            # still be unwinding. The parent session owns it until app teardown.
             logger.error(
                 "Coordinator clock did not stop within 3 seconds; "
                 "keeping the Qt dispatcher alive until process teardown"
