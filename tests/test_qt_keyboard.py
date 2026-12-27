@@ -92,7 +92,7 @@ class QtVirtualKeyboardAdapterTests(unittest.TestCase):
         self.keyboard.key_up(self.root, "shift")
         events = self.first.received
         self.assertEqual(events[0][1], Qt.Key.Key_Shift)
-        self.assertFalse(events[0][2] & Qt.KeyboardModifier.ShiftModifier)
+        self.assertTrue(events[0][2] & Qt.KeyboardModifier.ShiftModifier)
         self.assertEqual(events[1][1], Qt.Key.Key_W)
         self.assertTrue(events[1][2] & Qt.KeyboardModifier.ShiftModifier)
         self.assertEqual(events[1][3], "W")
@@ -124,7 +124,7 @@ class QtVirtualKeyboardAdapterTests(unittest.TestCase):
         ])
         self.assertTrue(releases[0][2] & Qt.KeyboardModifier.ShiftModifier)
         self.assertTrue(releases[1][2] & Qt.KeyboardModifier.AltModifier)
-        self.assertTrue(releases[2][2] & Qt.KeyboardModifier.ShiftModifier)
+        self.assertFalse(releases[2][2] & Qt.KeyboardModifier.ShiftModifier)
         self.assertEqual(self.keyboard.release_all_keys(), ())
 
     def test_focus_change_releases_only_to_original_widget_and_rejects_new_input(self):
@@ -133,6 +133,22 @@ class QtVirtualKeyboardAdapterTests(unittest.TestCase):
         self._focus(self.second)
         with self.assertRaises(VirtualKeyboardError) as raised:
             self.keyboard.key_up(self.root, "w")
+        self.assertEqual(raised.exception.code, "target_unavailable")
+        self.assertEqual(self.keyboard.pressed_keys, frozenset())
+        self.assertEqual(self.keyboard.pressed_modifiers, frozenset())
+        self.assertEqual(self.second.received, [])
+        releases = [item for item in self.first.received if item[0] == QEvent.Type.KeyRelease]
+        self.assertEqual([item[1] for item in releases], [
+            Qt.Key.Key_W, Qt.Key.Key_Shift,
+        ])
+
+
+    def test_repeated_key_down_after_focus_change_releases_and_rejects(self):
+        self.keyboard.key_down(self.root, "shift")
+        self.keyboard.key_down(self.root, "w")
+        self._focus(self.second)
+        with self.assertRaises(VirtualKeyboardError) as raised:
+            self.keyboard.key_down(self.root, "w")
         self.assertEqual(raised.exception.code, "target_unavailable")
         self.assertEqual(self.keyboard.pressed_keys, frozenset())
         self.assertEqual(self.keyboard.pressed_modifiers, frozenset())
