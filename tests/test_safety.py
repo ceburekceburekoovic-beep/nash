@@ -37,6 +37,39 @@ class SafetyGateTests(unittest.TestCase):
         self.assertTrue(self.gate.set_paused(False))
         self.assertTrue(self.gate.evaluate(proposal, "pong").allowed)
 
+    def test_proposal_rejects_bool_and_negative_epochs(self):
+        for epoch in (True, False, -1, 1.5, "1"):
+            with self.subTest(epoch=epoch):
+                with self.assertRaises(ValueError):
+                    ActionProposal("pong", "click", {"x": 1, "y": 1}, app_epoch=epoch)
+
+    def test_epoch_is_checked_after_app_identity_and_before_payload(self):
+        proposal = ActionProposal(
+            "pong", "click", {"x": -1, "y": 1}, app_epoch=4
+        )
+        decision = self.gate.evaluate(
+            proposal, "pong", active_app_epoch=5, enforce_app_epoch=True
+        )
+        self.assertEqual(decision.reason, "stale_epoch")
+        self.assertEqual(decision.code, "stale_epoch")
+
+        mismatch = self.gate.evaluate(
+            proposal, "chess", active_app_epoch=5, enforce_app_epoch=True
+        )
+        self.assertEqual(mismatch.code, "app_mismatch")
+
+    def test_enabled_epoch_control_rejects_missing_or_invalid_epoch(self):
+        proposal = self.proposal(payload={"x": 1, "y": 1})
+        for active_epoch in (None, True, -1, 1.5):
+            with self.subTest(active_epoch=active_epoch):
+                decision = self.gate.evaluate(
+                    proposal,
+                    "pong",
+                    active_app_epoch=active_epoch,
+                    enforce_app_epoch=True,
+                )
+                self.assertEqual(decision.code, "stale_epoch")
+
     def test_action_must_target_active_app(self):
         decision = self.gate.evaluate(self.proposal(payload={"x": 10, "y": 20}), "chess")
         self.assertFalse(decision.allowed)
@@ -218,11 +251,12 @@ class SafetyGateTests(unittest.TestCase):
         proposal = self.proposal("app_action", {"command": "play"}, "tic_tac_toe")
 
         def reject(_context):
-            raise ActionRejected("stale move")
+            raise ActionRejected("stale move", code="cell_occupied")
 
         decision, result = self.gate.execute(proposal, "tic_tac_toe", reject)
         self.assertFalse(decision.allowed)
         self.assertEqual(decision.reason, "application_action_rejected")
+        self.assertEqual(decision.code, "cell_occupied")
         self.assertIsNone(decision.error_type)
         self.assertIsNone(result)
         self.assertEqual(self.gate.active_execution_count, 0)

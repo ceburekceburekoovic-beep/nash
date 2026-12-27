@@ -10,11 +10,13 @@ class NashCoordinatorTests(unittest.TestCase):
         self.ui_callbacks = []
         self.calls = []
         self.active_app = "pong"
+        self.active_epoch = 3
         self.bus = EventBus()
         self.coordinator = NashCoordinator(
             (640, 480),
             dispatch_to_ui=self.ui_callbacks.append,
             active_app_provider=lambda: self.active_app,
+            active_app_snapshot_provider=lambda: (self.active_app, self.active_epoch),
             executor=lambda context: self.calls.append(
                 context.proposal.action_id
             ) or {"status": "ok"},
@@ -32,6 +34,7 @@ class NashCoordinatorTests(unittest.TestCase):
             action_type="click",
             payload={"x": 10, "y": 20},
             skill_id=skill_id,
+            app_epoch=self.active_epoch,
         )
 
     def tick(self, index=1):
@@ -127,8 +130,35 @@ class NashCoordinatorTests(unittest.TestCase):
         self.ui_callbacks.pop(0)()
         self.assertEqual(len(self.calls), 0)
         self.assertEqual(len(rejected), 1)
-        self.assertEqual(rejected[0].payload["reason"], "inactive_or_unknown_app")
+        self.assertEqual(rejected[0].payload["reason"], "app_mismatch")
+        self.assertEqual(rejected[0].payload["code"], "app_mismatch")
         self.assertEqual(rejected[0].payload["tick_index"], 7)
+
+    def test_stale_epoch_is_rejected_without_coordinator_error(self):
+        rejected = []
+        errors = []
+        self.bus.subscribe("action.rejected", rejected.append)
+        self.bus.subscribe("coordinator.error", errors.append)
+        self.coordinator.start()
+        self.coordinator.resume()
+        self.coordinator.submit_action(self.proposal())
+        self.active_epoch += 1
+        self.coordinator._on_cognitive_tick(self.tick(8))
+        self.ui_callbacks.pop(0)()
+        self.assertEqual(len(rejected), 1)
+        self.assertEqual(rejected[0].payload["code"], "stale_epoch")
+        self.assertEqual(errors, [])
+        self.assertEqual(self.calls, [])
+
+    def test_paused_submission_is_a_normal_rejection(self):
+        rejected = []
+        errors = []
+        self.bus.subscribe("action.rejected", rejected.append)
+        self.bus.subscribe("coordinator.error", errors.append)
+        accepted = self.coordinator.submit_action(self.proposal())
+        self.assertFalse(accepted)
+        self.assertEqual(rejected[-1].payload["code"], "paused")
+        self.assertEqual(errors, [])
 
     def test_successful_action_emits_result_event_and_executor_result(self):
         executed = []

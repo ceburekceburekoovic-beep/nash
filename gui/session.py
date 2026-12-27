@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import logging
+from threading import RLock
 from typing import Any
 
 from PySide6.QtCore import QObject, QThread, Signal
@@ -25,9 +26,16 @@ class NashSession(QObject):
     event_received = Signal(object)
     tick_received = Signal(int)
 
-    def __init__(self, parent: QObject | None = None) -> None:
+    def __init__(
+        self,
+        parent: QObject | None = None,
+        *,
+        interval_seconds: float = 1.0,
+    ) -> None:
         super().__init__(parent)
         self._active_app_id: str | None = None
+        self._app_epoch = 0
+        self._app_state_lock = RLock()
         self._closed = False
         self.notes_document = NotesDocument(self)
         self.tic_tac_toe_game = TicTacToeGame(self)
@@ -40,8 +48,10 @@ class NashSession(QObject):
         self.coordinator = NashCoordinator(
             (1280, 720),
             dispatch_to_ui=self.dispatcher.dispatch,
-            active_app_provider=lambda: self._active_app_id,
+            active_app_provider=lambda: self._active_app_snapshot()[0],
+            active_app_snapshot_provider=self._active_app_snapshot,
             executor=self._execute_virtual_action,
+            interval_seconds=interval_seconds,
         )
         self.coordinator.event_bus.subscribe("cognitive.tick", self._on_tick)
         for event_type in ("action.executed", "action.rejected", "coordinator.error"):
@@ -55,6 +65,7 @@ class NashSession(QObject):
             app_id="tic_tac_toe",
             action_type="app_action",
             payload={"command": "play", "index": index, "player": player},
+            app_epoch=self._active_app_snapshot()[1],
         )
         return self.coordinator.submit_action(proposal)
 
@@ -65,17 +76,35 @@ class NashSession(QObject):
 
         context.raise_if_cancelled()
         proposal = context.proposal
-        if proposal.app_id != "tic_tac_toe":
-            raise ActionRejected("Unsupported application")
+        active_app_id, active_app_epoch = self._active_app_snapshot()
+        if proposal.app_epoch is None or proposal.app_epoch != active_app_epoch:
+            raise ActionRejected("Application view changed", code="stale_epoch")
+        if proposal.app_id != "tic_tac_toe" or active_app_id != proposal.app_id:
+            raise ActionRejected("Unsupported application", code="app_mismatch")
         if proposal.action_type != "app_action":
-            raise ActionRejected("Unsupported action type")
+            raise ActionRejected("Unsupported action type", code="invalid_action")
 
         payload = proposal.payload
         if set(payload) != {"command", "index", "player"} or payload["command"] != "play":
-            raise ActionRejected("Unsupported tic-tac-toe command")
+            raise ActionRejected("Unsupported tic-tac-toe command", code="invalid_payload")
 
-        if not self.tic_tac_toe_game.play(payload["index"], payload["player"]):
-            raise ActionRejected("Tic-tac-toe move is no longer valid")
+        snapshot = self.tic_tac_toe_game.snapshot
+        index = payload["index"]
+        player = payload["player"]
+        if snapshot.finished:
+            raise ActionRejected("The game has finished", code="game_finished")
+        if player != snapshot.current_player:
+            raise ActionRejected("It is not this player's turn", code="wrong_turn")
+        if (
+            isinstance(index, bool)
+            or not isinstance(index, int)
+            or not 0 <= index < 9
+        ):
+            raise ActionRejected("Invalid board cell", code="invalid_move")
+        if snapshot.board[index] is not None:
+            raise ActionRejected("The selected cell is occupied", code="cell_occupied")
+        if not self.tic_tac_toe_game.play(index, player):
+            raise ActionRejected("Move is no longer valid", code="invalid_move")
 
         return {
             "status": "move_applied",
@@ -93,14 +122,25 @@ class NashSession(QObject):
 
     @property
     def active_app_id(self) -> str | None:
-        return self._active_app_id
+        return self._active_app_snapshot()[0]
+
+    @property
+    def app_epoch(self) -> int:
+        return self._active_app_snapshot()[1]
+
+    def _active_app_snapshot(self) -> tuple[str | None, int]:
+        """Return app identity and generation as one consistent snapshot."""
+        with self._app_state_lock:
+            return self._active_app_id, self._app_epoch
 
     def set_active_app(self, app_id: str | None) -> None:
         if self._closed:
             return
-        if app_id == self._active_app_id:
-            return
-        self._active_app_id = app_id
+        with self._app_state_lock:
+            if app_id == self._active_app_id:
+                return
+            self._active_app_id = app_id
+            self._app_epoch += 1
         self.status_changed.emit()
 
     def set_enabled(self, enabled: bool) -> bool:

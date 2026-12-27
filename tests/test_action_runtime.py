@@ -221,6 +221,43 @@ class ActionRuntimeTests(unittest.TestCase):
         self.assertEqual(output[0][0].reason, "cancelled_during_execution")
 
 
+    def test_app_epoch_survives_queue_and_reaches_safety_gate(self):
+        proposal = ActionProposal(
+            app_id="pong",
+            action_type="click",
+            payload={"x": 10, "y": 20},
+            app_epoch=12,
+        )
+        self.assertTrue(self.runtime.submit(proposal))
+        captured = []
+        decision, _ = self.runtime.execute_next(
+            "pong",
+            lambda context: captured.append(context.proposal.app_epoch),
+            active_app_epoch=12,
+            enforce_app_epoch=True,
+        )
+        self.assertTrue(decision.allowed)
+        self.assertEqual(captured, [12])
+
+    def test_runtime_rejects_stale_epoch_before_executor(self):
+        proposal = ActionProposal(
+            app_id="pong",
+            action_type="click",
+            payload={"x": 10, "y": 20},
+            app_epoch=12,
+        )
+        self.assertTrue(self.runtime.submit(proposal))
+        calls = []
+        decision, result = self.runtime.execute_next(
+            "pong",
+            lambda _context: calls.append(True),
+            active_app_epoch=13,
+            enforce_app_epoch=True,
+        )
+        self.assertEqual(decision.code, "stale_epoch")
+        self.assertEqual(calls, [])
+        self.assertIsNone(result)
+
     def test_submit_snapshots_mutable_payload(self):
         proposal = self.proposal()
         self.assertTrue(self.runtime.submit(proposal))

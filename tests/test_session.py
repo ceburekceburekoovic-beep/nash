@@ -1,10 +1,12 @@
 import os
+import threading
 import unittest
 from unittest.mock import Mock, patch
 
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 
 try:
+    from PySide6.QtCore import QEventLoop, QTimer
     from PySide6.QtWidgets import QApplication
 except ImportError:
     QApplication = None
@@ -67,8 +69,8 @@ class NashSessionTests(unittest.TestCase):
             session.start()
 
 
-    def _live_session(self):
-        session = NashSession()
+    def _live_session(self, *, interval_seconds=1.0):
+        session = NashSession(interval_seconds=interval_seconds)
         session.start()
         session.set_active_app("tic_tac_toe")
         self.assertTrue(session.set_enabled(True))
@@ -132,6 +134,7 @@ class NashSessionTests(unittest.TestCase):
             self.assertEqual(
                 rejected[0].payload["reason"], "application_action_rejected"
             )
+            self.assertEqual(rejected[0].payload["code"], "cell_occupied")
             self.assertEqual(session.tic_tac_toe_game.snapshot.moves, 2)
         finally:
             session.shutdown()
@@ -149,8 +152,32 @@ class NashSessionTests(unittest.TestCase):
 
             rejected = [event for event in events if event.type == "action.rejected"]
             self.assertEqual(len(rejected), 1)
-            self.assertEqual(rejected[0].payload["reason"], "inactive_or_unknown_app")
+            self.assertEqual(rejected[0].payload["reason"], "app_mismatch")
+            self.assertEqual(rejected[0].payload["code"], "app_mismatch")
             self.assertEqual(session.tic_tac_toe_game.snapshot.moves, 1)
+        finally:
+            session.shutdown()
+
+    def test_app_epoch_increments_only_on_real_switch_and_rejects_aba(self):
+        session = self._live_session()
+        events = []
+        session.event_received.connect(events.append)
+        try:
+            first_epoch = session.app_epoch
+            session.set_active_app("tic_tac_toe")
+            self.assertEqual(session.app_epoch, first_epoch)
+            self.assertTrue(session.queue_tic_tac_toe_move(0, "X"))
+            session.set_active_app("notes")
+            notes_epoch = session.app_epoch
+            session.set_active_app("tic_tac_toe")
+            self.assertEqual(session.app_epoch, notes_epoch + 1)
+            self.assertGreater(session.app_epoch, first_epoch)
+
+            self._dispatch_one_tick(session)
+            rejected = [event for event in events if event.type == "action.rejected"]
+            self.assertEqual(len(rejected), 1)
+            self.assertEqual(rejected[0].payload["code"], "stale_epoch")
+            self.assertEqual(session.tic_tac_toe_game.snapshot.moves, 0)
         finally:
             session.shutdown()
 
@@ -172,6 +199,45 @@ class NashSessionTests(unittest.TestCase):
             )
         finally:
             session.shutdown()
+
+    def test_real_worker_tick_is_queued_to_gui_thread_and_stops_cleanly(self):
+        session = self._live_session(interval_seconds=0.02)
+        main_thread_id = threading.get_ident()
+        worker_thread_ids = []
+        executor_thread_ids = []
+        finished = QEventLoop()
+        timeout = QTimer()
+        timeout.setSingleShot(True)
+        timeout.timeout.connect(finished.quit)
+        session.coordinator.event_bus.subscribe(
+            "cognitive.tick",
+            lambda _event: worker_thread_ids.append(threading.get_ident()),
+        )
+        original_executor = session.coordinator._executor
+
+        def recording_executor(context):
+            executor_thread_ids.append(threading.get_ident())
+            return original_executor(context)
+
+        session.coordinator._executor = recording_executor
+        session.event_received.connect(
+            lambda event: finished.quit()
+            if event.type == "action.executed"
+            else None
+        )
+        try:
+            self.assertTrue(session.queue_tic_tac_toe_move(0, "X"))
+            timeout.start(2000)
+            session.start()
+            finished.exec()
+            self.assertTrue(worker_thread_ids, "CognitiveTick worker never emitted")
+            self.assertTrue(executor_thread_ids, "GUI executor never ran")
+            self.assertNotEqual(worker_thread_ids[0], main_thread_id)
+            self.assertEqual(executor_thread_ids[0], main_thread_id)
+        finally:
+            timeout.stop()
+            session.shutdown()
+        self.assertFalse(session.coordinator.is_running)
 
     def test_successful_shutdown_schedules_dispatcher_deletion(self):
         session, _coordinator, dispatcher, _bus = self._build_session(

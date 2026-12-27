@@ -27,12 +27,19 @@ class ActionProposal:
     payload: dict[str, Any] = field(default_factory=dict)
     action_id: str = field(default_factory=lambda: str(uuid4()))
     skill_id: str | None = None
+    app_epoch: int | None = None
 
     def __post_init__(self) -> None:
         if not isinstance(self.app_id, str) or not self.app_id.strip():
             raise ValueError("app_id is required")
         if not isinstance(self.action_type, str) or self.action_type not in _ALLOWED_ACTIONS:
             raise ValueError(f"Unsupported action_type: {self.action_type!r}")
+        if self.app_epoch is not None and (
+            isinstance(self.app_epoch, bool)
+            or not isinstance(self.app_epoch, int)
+            or self.app_epoch < 0
+        ):
+            raise ValueError("app_epoch must be a non-negative integer or None")
         if not isinstance(self.payload, dict):
             raise TypeError("payload must be a dictionary")
         try:
@@ -51,6 +58,7 @@ class SafetyDecision:
     action_id: str
     active_app_id: str | None = None
     error_type: str | None = None
+    code: str | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -81,7 +89,18 @@ class ActionCancelled(Exception):
 
 
 class ActionRejected(Exception):
-    """Raised when an authorized app command cannot be applied to current state."""
+    """A normal, typed refusal to apply an otherwise authorized app command."""
+
+    def __init__(
+        self,
+        message: str = "Application action was rejected",
+        *,
+        code: str = "application_action_rejected",
+    ) -> None:
+        if not isinstance(code, str) or not code.strip():
+            raise ValueError("rejection code must be a non-empty string")
+        super().__init__(message)
+        self.code = code
 
 
 ActionExecutor = Callable[[ActionExecutionContext], Any]
@@ -150,6 +169,9 @@ class SafetyGate:
         self,
         proposal: ActionProposal,
         active_app_id: str | None,
+        *,
+        active_app_epoch: int | None = None,
+        enforce_app_epoch: bool = False,
     ) -> SafetyDecision:
         proposal = self._snapshot_proposal(proposal)
         with self._lock:
@@ -157,8 +179,13 @@ class SafetyGate:
                 return self._decision(False, "system_paused", proposal, active_app_id)
             if not self._valid_active_app(proposal, active_app_id):
                 return self._decision(
-                    False, "inactive_or_unknown_app", proposal, active_app_id
+                    False, "app_mismatch", proposal, active_app_id
                 )
+            epoch_reason = self._validate_app_epoch(
+                proposal, active_app_epoch, enforce_app_epoch
+            )
+            if epoch_reason is not None:
+                return self._decision(False, epoch_reason, proposal, active_app_id)
             reason = self._validate_payload(proposal)
             if reason is not None:
                 return self._decision(False, reason, proposal, active_app_id)
@@ -171,6 +198,8 @@ class SafetyGate:
         executor: ActionExecutor,
         *,
         external_cancel_events: tuple[Event, ...] = (),
+        active_app_epoch: int | None = None,
+        enforce_app_epoch: bool = False,
     ) -> tuple[SafetyDecision, Any | None]:
         """Authorize, then run outside the lock with cooperative cancellation.
 
@@ -199,7 +228,14 @@ class SafetyGate:
                 ), None
             if not self._valid_active_app(proposal, active_app_id):
                 return self._decision(
-                    False, "inactive_or_unknown_app", proposal, active_app_id
+                    False, "app_mismatch", proposal, active_app_id
+                ), None
+            epoch_reason = self._validate_app_epoch(
+                proposal, active_app_epoch, enforce_app_epoch
+            )
+            if epoch_reason is not None:
+                return self._decision(
+                    False, epoch_reason, proposal, active_app_id
                 ), None
             reason = self._validate_payload(proposal)
             if reason is not None:
@@ -226,9 +262,13 @@ class SafetyGate:
             return self._decision(
                 False, "cancelled_during_execution", proposal, active_app_id
             ), None
-        except ActionRejected:
+        except ActionRejected as error:
             return self._decision(
-                False, "application_action_rejected", proposal, active_app_id
+                False,
+                "application_action_rejected",
+                proposal,
+                active_app_id,
+                code=error.code,
             ), None
         except Exception as error:
             # Expose only the exception class to the event journal, never its
@@ -253,10 +293,42 @@ class SafetyGate:
         active_app_id: str | None,
         *,
         error_type: str | None = None,
+        code: str | None = None,
     ) -> SafetyDecision:
+        default_codes = {
+            "system_paused": "paused",
+            "inactive_or_unknown_app": "app_mismatch",
+        }
         return SafetyDecision(
-            allowed, reason, proposal.action_id, active_app_id, error_type
+            allowed,
+            reason,
+            proposal.action_id,
+            active_app_id,
+            error_type,
+            code if code is not None else default_codes.get(reason, reason if not allowed else None),
         )
+
+    @staticmethod
+    def _validate_app_epoch(
+        proposal: ActionProposal,
+        active_app_epoch: int | None,
+        enforce_app_epoch: bool,
+    ) -> str | None:
+        if not isinstance(enforce_app_epoch, bool):
+            raise TypeError("enforce_app_epoch must be a bool")
+        if active_app_epoch is not None and (
+            isinstance(active_app_epoch, bool)
+            or not isinstance(active_app_epoch, int)
+            or active_app_epoch < 0
+        ):
+            return "stale_epoch"
+        if enforce_app_epoch and proposal.app_epoch is None:
+            return "stale_epoch"
+        if proposal.app_epoch is not None and (
+            active_app_epoch is None or proposal.app_epoch != active_app_epoch
+        ):
+            return "stale_epoch"
+        return None
 
     @staticmethod
     def _valid_active_app(
@@ -327,6 +399,7 @@ class SafetyGate:
             payload=payload,
             action_id=proposal.action_id,
             skill_id=proposal.skill_id,
+            app_epoch=proposal.app_epoch,
         )
 
     @staticmethod

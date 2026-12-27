@@ -15,6 +15,7 @@ logger = logging.getLogger("nash.coordinator")
 
 UiDispatch = Callable[[Callable[[], None]], None]
 ActiveAppProvider = Callable[[], str | None]
+ActiveAppSnapshotProvider = Callable[[], tuple[str | None, int | None]]
 
 
 class NashCoordinator:
@@ -36,11 +37,17 @@ class NashCoordinator:
         interval_seconds: float = 1.0,
         max_queue_size: int = 256,
         event_bus: EventBus | None = None,
+        active_app_snapshot_provider: ActiveAppSnapshotProvider | None = None,
     ) -> None:
         if not callable(dispatch_to_ui):
             raise TypeError("dispatch_to_ui must be callable")
         if not callable(active_app_provider):
             raise TypeError("active_app_provider must be callable")
+        if (
+            active_app_snapshot_provider is not None
+            and not callable(active_app_snapshot_provider)
+        ):
+            raise TypeError("active_app_snapshot_provider must be callable")
         if not callable(executor):
             raise TypeError("executor must be callable")
         if event_bus is not None and not isinstance(event_bus, EventBus):
@@ -56,6 +63,7 @@ class NashCoordinator:
         )
         self._dispatch_to_ui = dispatch_to_ui
         self._active_app_provider = active_app_provider
+        self._active_app_snapshot_provider = active_app_snapshot_provider
         self._executor = executor
 
         self._lock = RLock()
@@ -141,7 +149,23 @@ class NashCoordinator:
         return self._runtime.resume()
 
     def submit_action(self, proposal: ActionProposal) -> bool:
-        return self._runtime.submit(proposal)
+        accepted = self._runtime.submit(proposal)
+        if not accepted and isinstance(proposal, ActionProposal):
+            code = "paused" if self._runtime.is_paused else "queue_rejected"
+            self._bus.emit(
+                "action.rejected",
+                "nash_coordinator",
+                {
+                    "action_id": proposal.action_id,
+                    "active_app_id": proposal.app_id,
+                    "allowed": False,
+                    "reason": code,
+                    "code": code,
+                    "error_type": None,
+                    "tick_index": None,
+                },
+            )
+        return accepted
 
     def begin_skill(self, skill_id: str) -> SkillSession:
         return self._runtime.begin_skill(skill_id)
@@ -209,9 +233,20 @@ class NashCoordinator:
 
         stage = "active_app_provider"
         try:
-            active_app_id = self._active_app_provider()
+            if self._active_app_snapshot_provider is not None:
+                active_app_id, active_app_epoch = self._active_app_snapshot_provider()
+                enforce_app_epoch = True
+            else:
+                active_app_id = self._active_app_provider()
+                active_app_epoch = None
+                enforce_app_epoch = False
             stage = "action_runtime"
-            outcome = self._runtime.execute_next(active_app_id, self._executor)
+            outcome = self._runtime.execute_next(
+                active_app_id,
+                self._executor,
+                active_app_epoch=active_app_epoch,
+                enforce_app_epoch=enforce_app_epoch,
+            )
             if outcome is None:
                 return
 
@@ -221,6 +256,7 @@ class NashCoordinator:
                 "active_app_id": decision.active_app_id,
                 "allowed": decision.allowed,
                 "reason": decision.reason,
+                "code": decision.code,
                 "error_type": decision.error_type,
                 "tick_index": event.payload.get("tick_index"),
                 "dropped_tick_count": self.dropped_tick_count,

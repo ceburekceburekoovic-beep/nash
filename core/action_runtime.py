@@ -151,6 +151,7 @@ class ActionRuntime:
             payload=proposal.payload,
             action_id=proposal.action_id,
             skill_id=proposal.skill_id,
+            app_epoch=proposal.app_epoch,
         )
 
         with self._lock:
@@ -175,6 +176,9 @@ class ActionRuntime:
         self,
         active_app_id: str | None,
         executor: ActionExecutor,
+        *,
+        active_app_epoch: int | None = None,
+        enforce_app_epoch: bool = False,
     ) -> tuple[SafetyDecision, Any | None] | None:
         """Execute at most one queued action; return None if none is runnable."""
         if not callable(executor):
@@ -228,6 +232,8 @@ class ActionRuntime:
                 active_app_id,
                 executor,
                 external_cancel_events=tuple(cancellation_sources),
+                active_app_epoch=active_app_epoch,
+                enforce_app_epoch=enforce_app_epoch,
             )
             if decision.reason == "execution_in_progress":
                 # A direct SafetyGate caller won the single-flight race after
