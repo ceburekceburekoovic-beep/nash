@@ -1,0 +1,185 @@
+import unittest
+
+from core.coordinator import NashCoordinator
+from core.event_bus import Event, EventBus
+from core.safety import ActionProposal
+
+
+class NashCoordinatorTests(unittest.TestCase):
+    def setUp(self):
+        self.ui_callbacks = []
+        self.calls = []
+        self.active_app = "pong"
+        self.bus = EventBus()
+        self.coordinator = NashCoordinator(
+            (640, 480),
+            dispatch_to_ui=self.ui_callbacks.append,
+            active_app_provider=lambda: self.active_app,
+            executor=lambda context: self.calls.append(
+                context.proposal.action_id
+            ) or "ok",
+            interval_seconds=60.0,
+            max_queue_size=4,
+            event_bus=self.bus,
+        )
+
+    def tearDown(self):
+        self.coordinator.close(timeout=1.0)
+
+    def proposal(self, skill_id=None):
+        return ActionProposal(
+            app_id="pong",
+            action_type="click",
+            payload={"x": 10, "y": 20},
+            skill_id=skill_id,
+        )
+
+    def tick(self, index=1):
+        return Event(
+            type="cognitive.tick",
+            source="test",
+            payload={"tick_index": index},
+        )
+
+    def test_start_is_idempotent_and_starts_paused(self):
+        self.assertTrue(self.coordinator.is_paused)
+        self.assertTrue(self.coordinator.start())
+        self.assertFalse(self.coordinator.start())
+        self.assertTrue(self.coordinator.is_running)
+        self.assertTrue(self.coordinator.is_paused)
+
+    def test_tick_is_dispatched_to_ui_before_action_execution(self):
+        self.coordinator.start()
+        self.assertTrue(self.coordinator.resume())
+        self.assertTrue(self.coordinator.submit_action(self.proposal()))
+
+        self.coordinator._on_cognitive_tick(self.tick())
+        self.assertEqual(len(self.ui_callbacks), 1)
+        self.assertEqual(self.calls, [])
+
+        self.ui_callbacks.pop(0)()
+        self.assertEqual(len(self.calls), 1)
+        self.assertEqual(self.coordinator.queued_count, 0)
+
+    def test_at_most_one_action_runs_per_dispatched_tick(self):
+        self.coordinator.start()
+        self.coordinator.resume()
+        self.coordinator.submit_action(self.proposal())
+        self.coordinator.submit_action(self.proposal())
+
+        self.coordinator._on_cognitive_tick(self.tick(1))
+        self.ui_callbacks.pop(0)()
+        self.assertEqual(len(self.calls), 1)
+        self.assertEqual(self.coordinator.queued_count, 1)
+
+        self.coordinator._on_cognitive_tick(self.tick(2))
+        self.ui_callbacks.pop(0)()
+        self.assertEqual(len(self.calls), 2)
+        self.assertEqual(self.coordinator.queued_count, 0)
+
+    def test_pending_ui_tick_is_coalesced(self):
+        self.coordinator.start()
+        self.coordinator._on_cognitive_tick(self.tick(1))
+        self.coordinator._on_cognitive_tick(self.tick(2))
+        self.coordinator._on_cognitive_tick(self.tick(3))
+        self.assertEqual(len(self.ui_callbacks), 1)
+
+    def test_stop_invalidates_already_dispatched_callback(self):
+        self.coordinator.start()
+        self.coordinator.resume()
+        self.coordinator.submit_action(self.proposal())
+        self.coordinator._on_cognitive_tick(self.tick())
+        callback = self.ui_callbacks.pop(0)
+
+        self.assertTrue(self.coordinator.stop(timeout=1.0))
+        callback()
+        self.assertEqual(self.calls, [])
+        self.assertTrue(self.coordinator.is_paused)
+        self.assertEqual(self.coordinator.queued_count, 0)
+
+    def test_pause_keeps_clock_running_but_blocks_actions(self):
+        self.coordinator.start()
+        self.coordinator.resume()
+        self.coordinator.submit_action(self.proposal())
+        self.coordinator.pause()
+
+        self.coordinator._on_cognitive_tick(self.tick())
+        self.ui_callbacks.pop(0)()
+        self.assertEqual(self.calls, [])
+        self.assertEqual(self.coordinator.queued_count, 0)
+        self.assertTrue(self.coordinator.is_running)
+
+    def test_rejected_action_emits_result_event(self):
+        rejected = []
+        self.bus.subscribe("action.rejected", rejected.append)
+        self.coordinator.start()
+        self.coordinator.resume()
+        self.coordinator.submit_action(self.proposal())
+        self.active_app = "chess"
+
+        self.coordinator._on_cognitive_tick(self.tick(7))
+        self.ui_callbacks.pop(0)()
+
+        self.assertEqual(len(self.calls), 0)
+        self.assertEqual(len(rejected), 1)
+        self.assertEqual(rejected[0].payload["reason"], "inactive_or_unknown_app")
+        self.assertEqual(rejected[0].payload["tick_index"], 7)
+
+    def test_successful_action_emits_result_event(self):
+        executed = []
+        self.bus.subscribe("action.executed", executed.append)
+        self.coordinator.start()
+        self.coordinator.resume()
+        proposal = self.proposal()
+        self.coordinator.submit_action(proposal)
+
+        self.coordinator._on_cognitive_tick(self.tick(4))
+        self.ui_callbacks.pop(0)()
+
+        self.assertEqual(len(executed), 1)
+        self.assertEqual(executed[0].payload["action_id"], proposal.action_id)
+        self.assertTrue(executed[0].payload["allowed"])
+
+    def test_dispatch_failure_releases_pending_tick_slot(self):
+        def broken_dispatch(_callback):
+            raise RuntimeError("dispatch failed")
+
+        coordinator = NashCoordinator(
+            (100, 100),
+            dispatch_to_ui=broken_dispatch,
+            active_app_provider=lambda: "pong",
+            executor=lambda _context: None,
+            interval_seconds=60.0,
+        )
+        try:
+            coordinator.start()
+            coordinator._on_cognitive_tick(self.tick())
+            # A second tick can be accepted because the failed dispatch reset
+            # the pending marker.
+            coordinator._on_cognitive_tick(self.tick(2))
+            self.assertFalse(coordinator._pending_tick)
+        finally:
+            coordinator.close(timeout=1.0)
+
+    def test_active_app_provider_error_is_reported_without_sticking_processing(self):
+        errors = []
+        self.bus.subscribe("coordinator.error", errors.append)
+        self.coordinator._active_app_provider = lambda: (_ for _ in ()).throw(
+            RuntimeError("provider failed")
+        )
+        self.coordinator.start()
+        self.coordinator.resume()
+        self.coordinator.submit_action(self.proposal())
+        self.coordinator._on_cognitive_tick(self.tick())
+        self.ui_callbacks.pop(0)()
+
+        self.assertEqual(len(errors), 1)
+        self.assertEqual(self.coordinator.queued_count, 1)
+        self.coordinator._active_app_provider = lambda: "pong"
+        self.coordinator._on_cognitive_tick(self.tick(2))
+        self.ui_callbacks.pop(0)()
+        self.assertEqual(len(self.calls), 1)
+
+
+if __name__ == "__main__":
+    unittest.main()
