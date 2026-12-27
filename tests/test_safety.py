@@ -73,7 +73,7 @@ class SafetyGateTests(unittest.TestCase):
     def test_action_must_target_active_app(self):
         decision = self.gate.evaluate(self.proposal(payload={"x": 10, "y": 20}), "chess")
         self.assertFalse(decision.allowed)
-        self.assertEqual(decision.reason, "inactive_or_unknown_app")
+        self.assertEqual(decision.reason, "app_mismatch")
 
     def test_unknown_and_blank_active_app_are_rejected(self):
         for active in (None, "", "   "):
@@ -366,7 +366,9 @@ class SafetyGateTests(unittest.TestCase):
 
     def test_execute_requires_callable(self):
         with self.assertRaises(TypeError):
-            self.gate.execute(self.proposal(), "pong", None)
+            self.gate.execute(
+                self.proposal(payload={"x": 1, "y": 1}), "pong", None
+            )
 
     def test_invalid_configuration_and_inputs(self):
         for viewport in (

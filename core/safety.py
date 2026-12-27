@@ -207,8 +207,6 @@ class SafetyGate:
         afterwards, its cancellation event is set immediately. Executors must
         check the event between steps and keep individual steps short.
         """
-        if not callable(executor):
-            raise TypeError("executor must be callable")
         if (
             not isinstance(external_cancel_events, tuple)
             or any(not isinstance(event, Event) for event in external_cancel_events)
@@ -240,6 +238,8 @@ class SafetyGate:
             reason = self._validate_payload(proposal)
             if reason is not None:
                 return self._decision(False, reason, proposal, active_app_id), None
+            if not callable(executor):
+                raise TypeError("executor must be callable")
 
             execution_id = str(uuid4())
             self._active_executions[execution_id] = cancel_event

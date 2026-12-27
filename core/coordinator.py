@@ -234,7 +234,12 @@ class NashCoordinator:
         stage = "active_app_provider"
         try:
             if self._active_app_snapshot_provider is not None:
-                active_app_id, active_app_epoch = self._active_app_snapshot_provider()
+                snapshot = self._active_app_snapshot_provider()
+                if not isinstance(snapshot, tuple) or len(snapshot) != 2:
+                    raise TypeError(
+                        "active_app_snapshot_provider must return (app_id, app_epoch)"
+                    )
+                active_app_id, active_app_epoch = snapshot
                 enforce_app_epoch = True
             else:
                 active_app_id = self._active_app_provider()

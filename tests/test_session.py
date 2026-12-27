@@ -181,6 +181,38 @@ class NashSessionTests(unittest.TestCase):
         finally:
             session.shutdown()
 
+    def test_wrong_turn_is_a_typed_rejection(self):
+        session = self._live_session()
+        events = []
+        session.event_received.connect(events.append)
+        try:
+            self.assertTrue(session.queue_tic_tac_toe_move(0, "O"))
+            self._dispatch_one_tick(session)
+            rejected = [event for event in events if event.type == "action.rejected"]
+            self.assertEqual(len(rejected), 1)
+            self.assertEqual(rejected[0].payload["code"], "wrong_turn")
+            self.assertFalse(any(event.type == "coordinator.error" for event in events))
+            self.assertEqual(session.tic_tac_toe_game.snapshot.moves, 0)
+        finally:
+            session.shutdown()
+
+    def test_finished_game_is_a_typed_rejection(self):
+        session = self._live_session()
+        events = []
+        session.event_received.connect(events.append)
+        try:
+            for index, player in ((0, "X"), (3, "O"), (1, "X"), (4, "O"), (2, "X")):
+                self.assertTrue(session.tic_tac_toe_game.play(index, player))
+            self.assertTrue(session.queue_tic_tac_toe_move(5, "O"))
+            self._dispatch_one_tick(session)
+            rejected = [event for event in events if event.type == "action.rejected"]
+            self.assertEqual(len(rejected), 1)
+            self.assertEqual(rejected[0].payload["code"], "game_finished")
+            self.assertFalse(any(event.type == "coordinator.error" for event in events))
+            self.assertEqual(session.tic_tac_toe_game.snapshot.moves, 5)
+        finally:
+            session.shutdown()
+
     def test_off_clears_queued_game_action_before_next_tick(self):
         session = self._live_session()
         events = []
