@@ -64,22 +64,27 @@ class NashSession(QObject):
         if self._closed:
             return False
         changed = self.coordinator.resume() if enabled else self.coordinator.pause()
-        self.status_changed.emit()
+        if changed:
+            self.status_changed.emit()
         return changed
 
     def _on_tick(self, event: Event) -> None:
+        if self._closed:
+            return
         tick_index = event.payload.get("tick_index", 0)
         if isinstance(tick_index, int):
             self.tick_received.emit(tick_index)
 
     def _on_event(self, event: Event) -> None:
+        if self._closed:
+            return
         self.event_received.emit(event)
 
     def shutdown(self) -> None:
         if self._closed:
             return
         self._closed = True
-        stopped = self.coordinator.close(timeout=None)
+        stopped = self.coordinator.close(timeout=3.0)
         bus = self.coordinator.event_bus
         bus.unsubscribe("cognitive.tick", self._on_tick)
         for event_type in ("action.executed", "action.rejected", "coordinator.error"):
@@ -87,5 +92,9 @@ class NashSession(QObject):
         if stopped:
             self.dispatcher.deleteLater()
         else:
-            logger.error("Coordinator clock did not stop before the shutdown timeout")
-        self.status_changed.emit()
+            # Keep the dispatcher alive: an already-running worker callback may
+            # still be unwinding. The parent session owns it until app teardown.
+            logger.error(
+                "Coordinator clock did not stop within 3 seconds; "
+                "keeping the Qt dispatcher alive until process teardown"
+            )
