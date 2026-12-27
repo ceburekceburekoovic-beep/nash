@@ -42,6 +42,7 @@ class ActionRuntime:
         self._max_queue_size = max_queue_size
         self._queue: deque[ActionProposal] = deque()
         self._active_skill: SkillSession | None = None
+        self._inflight_cancellations: set[Event] = set()
         self._lock = RLock()
 
     @property
@@ -67,6 +68,8 @@ class ActionRuntime:
         with self._lock:
             changed = self._safety_gate.set_paused(True)
             self._queue.clear()
+            for cancel_event in self._inflight_cancellations:
+                cancel_event.set()
             if self._active_skill is not None:
                 self._active_skill.cancel_event.set()
                 self._active_skill = None
@@ -75,6 +78,10 @@ class ActionRuntime:
     def resume(self) -> bool:
         """Deactivate OFF. No discarded action or skill is restored."""
         with self._lock:
+            # Do not resume while an executor from the previous ON epoch is
+            # still unwinding. This prevents old work overlapping new work.
+            if self._inflight_cancellations:
+                return False
             return self._safety_gate.set_paused(False)
 
     def begin_skill(self, skill_id: str) -> SkillSession:
@@ -175,14 +182,25 @@ class ActionRuntime:
                 skill_session = current
                 break
 
-        if proposal is None:
-            return None
+            if proposal is None:
+                return None
 
-        return self._safety_gate.execute(
-            proposal,
-            active_app_id,
-            executor,
-            external_cancel_event=(
-                skill_session.cancel_event if skill_session is not None else None
-            ),
-        )
+            # Register this execution before releasing the runtime lock. OFF
+            # can now cancel it even if it has not entered SafetyGate.execute.
+            runtime_cancel_event = Event()
+            self._inflight_cancellations.add(runtime_cancel_event)
+
+        cancellation_sources = [runtime_cancel_event]
+        if skill_session is not None:
+            cancellation_sources.append(skill_session.cancel_event)
+
+        try:
+            return self._safety_gate.execute(
+                proposal,
+                active_app_id,
+                executor,
+                external_cancel_events=tuple(cancellation_sources),
+            )
+        finally:
+            with self._lock:
+                self._inflight_cancellations.discard(runtime_cancel_event)
