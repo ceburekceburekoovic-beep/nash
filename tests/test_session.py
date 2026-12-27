@@ -13,6 +13,7 @@ except ImportError:
 
 if QApplication is not None:
     from core.event_bus import Event
+    from core.safety import ActionExecutionContext, ActionProposal, ActionRejected
     from gui.session import NashSession
 
 
@@ -492,6 +493,72 @@ class NashSessionTests(unittest.TestCase):
 
         dispatcher.deleteLater.assert_called_once_with()
 
+
+
+    def test_mouse_click_failure_releases_its_held_button_and_is_rejected(self):
+        session = self._live_session()
+        root, child = self._create_mouse_root(session)
+        events = []
+        session.event_received.connect(events.append)
+        try:
+            self.assertTrue(session.queue_mouse_click(150, 150, "left"))
+            with patch.object(
+                session.virtual_mouse,
+                "button_up",
+                side_effect=RuntimeError("simulated Qt target loss"),
+            ):
+                self._dispatch_one_tick(session, 61)
+
+            self.assertEqual(session.virtual_mouse.pressed_buttons, frozenset())
+            self.assertEqual([entry[0] for entry in child.received], ["down", "up"])
+            rejected = [event for event in events if event.type == "action.rejected"]
+            self.assertEqual(len(rejected), 1)
+            self.assertEqual(rejected[0].payload["code"], "mouse_click_interrupted")
+        finally:
+            session.shutdown()
+            self._destroy_mouse_root(root)
+
+    def test_mouse_executor_rejects_bool_coordinates_at_session_boundary(self):
+        session = self._live_session()
+        root, _child = self._create_mouse_root(session)
+        try:
+            proposal = ActionProposal(
+                app_id="tic_tac_toe",
+                action_type="mouse_move",
+                payload={"x": True, "y": 10},
+                app_epoch=session.app_epoch,
+            )
+            context = ActionExecutionContext(proposal, threading.Event())
+            with self.assertRaises(ActionRejected) as raised:
+                session._execute_mouse_action(context)
+            self.assertEqual(raised.exception.code, "invalid_coordinate")
+        finally:
+            session.shutdown()
+            self._destroy_mouse_root(root)
+
+    def test_app_switch_is_confined_to_gui_thread(self):
+        session = self._live_session()
+        initial_app = session.active_app_id
+        initial_epoch = session.app_epoch
+        errors = []
+
+        def switch_from_worker():
+            try:
+                session.set_active_app("notes")
+            except Exception as error:
+                errors.append(error)
+
+        worker = threading.Thread(target=switch_from_worker)
+        worker.start()
+        worker.join(1.0)
+        try:
+            self.assertFalse(worker.is_alive())
+            self.assertEqual(len(errors), 1)
+            self.assertIsInstance(errors[0], RuntimeError)
+            self.assertEqual(session.active_app_id, initial_app)
+            self.assertEqual(session.app_epoch, initial_epoch)
+        finally:
+            session.shutdown()
 
 if __name__ == "__main__":
     unittest.main()
