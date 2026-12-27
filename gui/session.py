@@ -10,6 +10,7 @@ from core.event_bus import Event
 from core.safety import ActionExecutionContext
 from .apps.context import ApplicationContext
 from .apps.notes import NotesDocument
+from .apps.tic_tac_toe import TicTacToeGame
 from .apps.registry import ApplicationRegistry, create_default_registry
 from .qt_dispatch import QtUiDispatcher
 
@@ -29,8 +30,10 @@ class NashSession(QObject):
         self._active_app_id: str | None = None
         self._closed = False
         self.notes_document = NotesDocument(self)
+        self.tic_tac_toe_game = TicTacToeGame(self)
         self.application_context = ApplicationContext(
-            notes_document=self.notes_document
+            notes_document=self.notes_document,
+            tic_tac_toe_game=self.tic_tac_toe_game,
         )
         self.application_registry: ApplicationRegistry = create_default_registry()
         self.dispatcher = QtUiDispatcher(self)
