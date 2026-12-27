@@ -500,6 +500,7 @@ class ActionRuntimeTests(unittest.TestCase):
             self.runtime.execute_next("pong", None)
         self.assertEqual(self.runtime.queued_count, 1)
         self.assertEqual(self.runtime._inflight_cancellations, {})
+        self.assertEqual(self.runtime._reserved_queue_slots, 0)
         self.assertEqual(self.gate.active_execution_count, 0)
 
     def test_execute_next_returns_none_for_empty_queue(self):
