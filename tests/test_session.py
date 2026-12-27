@@ -42,6 +42,25 @@ if QApplication is not None:
             event.accept()
 
 
+    class KeyboardRecordingWidget(QWidget):
+        def __init__(self, parent=None):
+            super().__init__(parent)
+            self.setFocusPolicy(Qt.FocusPolicy.StrongFocus)
+            self.received = []
+
+        def keyPressEvent(self, event):
+            self.received.append(
+                ("down", event.key(), event.modifiers(), event.text(), threading.get_ident())
+            )
+            event.accept()
+
+        def keyReleaseEvent(self, event):
+            self.received.append(
+                ("up", event.key(), event.modifiers(), event.text(), threading.get_ident())
+            )
+            event.accept()
+
+
 @unittest.skipIf(QApplication is None, "PySide6 is not installed")
 class NashSessionTests(unittest.TestCase):
     @classmethod
@@ -109,6 +128,19 @@ class NashSessionTests(unittest.TestCase):
         child.setGeometry(100, 100, 200, 200)
         root.show()
         self.app.processEvents()
+        session.set_input_root(root)
+        return root, child
+
+    def _create_keyboard_root(self, session):
+        root = QWidget()
+        root.resize(1280, 720)
+        child = KeyboardRecordingWidget(root)
+        child.setGeometry(100, 100, 300, 200)
+        root.show()
+        child.show()
+        child.setFocus()
+        self.app.processEvents()
+        self.assertIs(self.app.focusWidget(), child)
         session.set_input_root(root)
         return root, child
 
@@ -325,6 +357,75 @@ class NashSessionTests(unittest.TestCase):
         self.assertIsNone(session._input_root_ref)
 
         session.shutdown()
+
+    def test_keyboard_down_and_up_run_through_runtime_and_qt_adapter(self):
+        session = self._live_session()
+        root, child = self._create_keyboard_root(session)
+        events = []
+        session.event_received.connect(events.append)
+        try:
+            self.assertTrue(session.queue_key_down("a"))
+            self._dispatch_one_tick(session, 71)
+            self.assertEqual([entry[0] for entry in child.received], ["down"])
+            self.assertEqual(child.received[0][1], Qt.Key.Key_A)
+            self.assertEqual(session.virtual_keyboard.pressed_keys, frozenset({"a"}))
+
+            self.assertTrue(session.queue_key_up("a"))
+            self._dispatch_one_tick(session, 72)
+            self.assertEqual([entry[0] for entry in child.received], ["down", "up"])
+            self.assertEqual(session.virtual_keyboard.pressed_keys, frozenset())
+            executed = [event for event in events if event.type == "action.executed"]
+            self.assertEqual(len(executed), 2)
+            self.assertEqual(executed[0].payload["result"]["status"], "key_down")
+            self.assertEqual(executed[1].payload["result"]["status"], "key_up")
+        finally:
+            session.shutdown()
+            self._destroy_mouse_root(root)
+
+    def test_queued_release_all_keys_releases_held_keyboard_state(self):
+        session = self._live_session()
+        root, child = self._create_keyboard_root(session)
+        try:
+            self.assertTrue(session.queue_key_down("shift"))
+            self._dispatch_one_tick(session, 73)
+            self.assertTrue(session.queue_key_down("a"))
+            self._dispatch_one_tick(session, 74)
+            self.assertEqual(session.virtual_keyboard.pressed_modifiers, frozenset({"shift"}))
+            self.assertEqual(session.virtual_keyboard.pressed_keys, frozenset({"a"}))
+
+            self.assertTrue(session.queue_release_all_keys())
+            self._dispatch_one_tick(session, 75)
+
+            self.assertEqual(session.virtual_keyboard.pressed_modifiers, frozenset())
+            self.assertEqual(session.virtual_keyboard.pressed_keys, frozenset())
+            self.assertEqual([entry[0] for entry in child.received], [
+                "down", "down", "up", "up"
+            ])
+        finally:
+            session.shutdown()
+            self._destroy_mouse_root(root)
+
+    def test_stale_keyboard_epoch_is_rejected_before_qt_injection(self):
+        session = self._live_session()
+        root, child = self._create_keyboard_root(session)
+        events = []
+        session.event_received.connect(events.append)
+        try:
+            self.assertTrue(session.queue_key_down("w"))
+            session.set_active_app("notes")
+            session.set_active_app("tic_tac_toe")
+
+            self._dispatch_one_tick(session, 76)
+
+            self.assertEqual(child.received, [])
+            self.assertEqual(session.virtual_keyboard.pressed_keys, frozenset())
+            rejected = [event for event in events if event.type == "action.rejected"]
+            self.assertEqual(len(rejected), 1)
+            self.assertEqual(rejected[0].payload["code"], "stale_epoch")
+            self.assertFalse(any(event.type == "coordinator.error" for event in events))
+        finally:
+            session.shutdown()
+            self._destroy_mouse_root(root)
 
     def test_mouse_move_and_click_run_through_runtime_and_qt_adapter(self):
         session = self._live_session()
