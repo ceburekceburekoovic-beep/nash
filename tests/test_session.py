@@ -6,14 +6,38 @@ from unittest.mock import Mock, patch
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 
 try:
-    from PySide6.QtCore import QEventLoop, QTimer
-    from PySide6.QtWidgets import QApplication
+    from PySide6.QtCore import QEvent, QEventLoop, QPoint, QTimer, Qt
+    from PySide6.QtWidgets import QApplication, QWidget
 except ImportError:
     QApplication = None
 
 if QApplication is not None:
     from core.event_bus import Event
     from gui.session import NashSession
+
+
+class MouseRecordingWidget(QWidget):
+    def __init__(self, parent=None):
+        super().__init__(parent)
+        self.received = []
+
+    def mouseMoveEvent(self, event):
+        self.received.append(
+            ("move", event.position().toPoint(), threading.get_ident())
+        )
+        event.accept()
+
+    def mousePressEvent(self, event):
+        self.received.append(
+            ("down", event.position().toPoint(), threading.get_ident())
+        )
+        event.accept()
+
+    def mouseReleaseEvent(self, event):
+        self.received.append(
+            ("up", event.position().toPoint(), threading.get_ident())
+        )
+        event.accept()
 
 
 @unittest.skipIf(QApplication is None, "PySide6 is not installed")
@@ -75,6 +99,23 @@ class NashSessionTests(unittest.TestCase):
         session.set_active_app("tic_tac_toe")
         self.assertTrue(session.set_enabled(True))
         return session
+
+    def _create_mouse_root(self, session):
+        root = QWidget()
+        root.resize(1280, 720)
+        child = MouseRecordingWidget(root)
+        child.setGeometry(100, 100, 200, 200)
+        root.show()
+        self.app.processEvents()
+        session.set_input_root(root)
+        return root, child
+
+    def _destroy_mouse_root(self, root):
+        if root is not None:
+            root.close()
+            root.deleteLater()
+            self.app.sendPostedEvents(None, QEvent.Type.DeferredDelete)
+            self.app.processEvents()
 
     def _dispatch_one_tick(self, session, tick_index=1):
         session.coordinator._on_cognitive_tick(
@@ -269,6 +310,113 @@ class NashSessionTests(unittest.TestCase):
         finally:
             timeout.stop()
             session.shutdown()
+        self.assertFalse(session.coordinator.is_running)
+
+
+    def test_mouse_move_and_click_run_through_runtime_and_qt_adapter(self):
+        session = self._live_session()
+        root, child = self._create_mouse_root(session)
+        events = []
+        session.event_received.connect(events.append)
+        try:
+            self.assertTrue(session.queue_mouse_move(150, 150))
+            self._dispatch_one_tick(session, 43)
+            self.assertEqual(child.received[0][0], "move")
+            self.assertEqual(child.received[0][1], QPoint(50, 50))
+
+            self.assertTrue(session.queue_mouse_click(150, 150, "left"))
+            self._dispatch_one_tick(session, 44)
+            self.assertEqual(
+                [entry[0] for entry in child.received],
+                ["move", "down", "up"],
+            )
+            self.assertEqual(session.virtual_mouse.pressed_buttons, frozenset())
+            executed = [event for event in events if event.type == "action.executed"]
+            self.assertEqual(len(executed), 2)
+            self.assertEqual(executed[0].payload["tick_index"], 43)
+            self.assertEqual(executed[1].payload["result"]["status"], "mouse_click")
+        finally:
+            session.shutdown()
+            self._destroy_mouse_root(root)
+
+    def test_off_releases_a_held_mouse_button(self):
+        session = self._live_session()
+        root, child = self._create_mouse_root(session)
+        try:
+            self.assertTrue(session.queue_mouse_down(150, 150, "left"))
+            self._dispatch_one_tick(session)
+            self.assertEqual(session.virtual_mouse.pressed_buttons, frozenset({"left"}))
+
+            self.assertTrue(session.set_enabled(False))
+
+            self.assertEqual(session.virtual_mouse.pressed_buttons, frozenset())
+            self.assertEqual(
+                [entry[0] for entry in child.received],
+                ["down", "up"],
+            )
+        finally:
+            session.shutdown()
+            self._destroy_mouse_root(root)
+
+    def test_app_switch_releases_held_mouse_button_before_view_changes(self):
+        session = self._live_session()
+        root, child = self._create_mouse_root(session)
+        try:
+            self.assertTrue(session.queue_mouse_down(150, 150, "left"))
+            self._dispatch_one_tick(session)
+            self.assertEqual(session.virtual_mouse.pressed_buttons, frozenset({"left"}))
+
+            session.set_active_app("notes")
+
+            self.assertEqual(session.virtual_mouse.pressed_buttons, frozenset())
+            self.assertEqual(
+                [entry[0] for entry in child.received],
+                ["down", "up"],
+            )
+        finally:
+            session.shutdown()
+            self._destroy_mouse_root(root)
+
+    def test_real_worker_tick_dispatches_mouse_click_to_gui_thread(self):
+        session = self._live_session(interval_seconds=0.02)
+        root, child = self._create_mouse_root(session)
+        main_thread_id = threading.get_ident()
+        worker_thread_ids = []
+        executor_thread_ids = []
+        finished = QEventLoop()
+        timeout = QTimer()
+        timeout.setSingleShot(True)
+        timeout.timeout.connect(finished.quit)
+        session.coordinator.event_bus.subscribe(
+            "cognitive.tick",
+            lambda _event: worker_thread_ids.append(threading.get_ident()),
+        )
+        original_executor = session.coordinator._executor
+
+        def recording_executor(context):
+            executor_thread_ids.append(threading.get_ident())
+            return original_executor(context)
+
+        session.coordinator._executor = recording_executor
+        session.event_received.connect(
+            lambda event: finished.quit()
+            if event.type == "action.executed"
+            else None
+        )
+        try:
+            self.assertTrue(session.queue_mouse_click(150, 150, "left"))
+            timeout.start(2000)
+            finished.exec()
+            self.assertTrue(worker_thread_ids, "CognitiveTick worker never emitted")
+            self.assertTrue(executor_thread_ids, "Mouse executor never ran")
+            self.assertNotEqual(worker_thread_ids[0], main_thread_id)
+            self.assertEqual(executor_thread_ids[0], main_thread_id)
+            self.assertEqual([entry[0] for entry in child.received], ["down", "up"])
+            self.assertTrue(all(entry[2] == main_thread_id for entry in child.received))
+        finally:
+            timeout.stop()
+            session.shutdown()
+            self._destroy_mouse_root(root)
         self.assertFalse(session.coordinator.is_running)
 
     def test_successful_shutdown_schedules_dispatcher_deletion(self):
