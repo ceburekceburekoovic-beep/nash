@@ -5,6 +5,7 @@ import unittest
 from core.safety import (
     ActionCancelled,
     ActionProposal,
+    ActionRejected,
     SafetyGate,
 )
 
@@ -68,6 +69,7 @@ class SafetyGateTests(unittest.TestCase):
             ("key_release", {"key": "space"}),
             ("scroll", {"dx": 0, "dy": -120}),
             ("text_input", {"text": "hello"}),
+            ("app_action", {"command": "play"}),
         )
         for action_type, payload in cases:
             with self.subTest(action_type=action_type):
@@ -88,6 +90,10 @@ class SafetyGateTests(unittest.TestCase):
             ("scroll", {"dx": 0}),
             ("text_input", {"text": "x" * 4097}),
             ("text_input", {"text": 123}),
+            ("app_action", {"command": ""}),
+            ("app_action", {"command": " "}),
+            ("app_action", {"command": "x" * 65}),
+            ("app_action", {"command": 123}),
         )
         for action_type, payload in cases:
             with self.subTest(action_type=action_type, payload=payload):
@@ -207,6 +213,19 @@ class SafetyGateTests(unittest.TestCase):
         )
         self.assertTrue(decision.allowed)
         self.assertEqual(result, "ok")
+
+    def test_action_rejected_is_reported_as_application_rejection(self):
+        proposal = self.proposal("app_action", {"command": "play"}, "tic_tac_toe")
+
+        def reject(_context):
+            raise ActionRejected("stale move")
+
+        decision, result = self.gate.execute(proposal, "tic_tac_toe", reject)
+        self.assertFalse(decision.allowed)
+        self.assertEqual(decision.reason, "application_action_rejected")
+        self.assertIsNone(decision.error_type)
+        self.assertIsNone(result)
+        self.assertEqual(self.gate.active_execution_count, 0)
 
     def test_execution_exception_releases_active_registration(self):
         proposal = self.proposal(payload={"x": 10, "y": 20})
