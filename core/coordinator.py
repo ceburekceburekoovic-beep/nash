@@ -66,6 +66,7 @@ class NashCoordinator:
 
         self._lock = RLock()
         self._running = False
+        self._closed = False
         self._generation = 0
         self._pending_tick = False
         self._pending_generation: int | None = None
@@ -101,6 +102,8 @@ class NashCoordinator:
     def start(self) -> bool:
         """Start the 1 Hz cognitive clock. Actions remain OFF until resume()."""
         with self._lock:
+            if self._closed:
+                raise RuntimeError("Coordinator is closed")
             if self._running:
                 return False
             self._generation += 1
@@ -214,7 +217,11 @@ class NashCoordinator:
                 self._processing = False
 
     def close(self, timeout: float | None = 1.0) -> bool:
-        """Stop the coordinator and detach its cognitive-tick subscription."""
+        """Stop permanently and detach the cognitive-tick subscription."""
+        with self._lock:
+            if self._closed:
+                return not self._clock.is_running
+            self._closed = True
         stopped = self.stop(timeout=timeout)
         self._bus.unsubscribe("cognitive.tick", self._on_cognitive_tick)
         return stopped
