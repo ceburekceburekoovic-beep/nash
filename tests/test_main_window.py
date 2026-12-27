@@ -4,7 +4,7 @@ import unittest
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 
 try:
-    from PySide6.QtWidgets import QApplication
+    from PySide6.QtWidgets import QApplication, QWidget
 except ImportError:
     QApplication = None
 
@@ -13,10 +13,11 @@ if QApplication is not None:
     from gui.main_window import NashMainWindow
     from gui.apps.context import ApplicationContext
     from gui.apps.notes import NotesDocument
-    from gui.apps.registry import create_default_registry
+    from gui.apps.registry import ApplicationRegistry, create_default_registry
 else:
     Qt = None
     NashMainWindow = None
+    ApplicationRegistry = None
 
 
 class _FakeSignal:
@@ -161,6 +162,26 @@ class MainWindowTests(unittest.TestCase):
 
         user_window.deleteLater()
         nash_window.deleteLater()
+
+    def test_registry_rejects_whitespace_only_identifiers_and_titles(self):
+        registry = ApplicationRegistry()
+        factory = lambda _context, parent: QWidget(parent)
+
+        with self.assertRaises(ValueError):
+            registry.register("   ", "Valid title", factory)
+        with self.assertRaises(ValueError):
+            registry.register("valid_id", "   ", factory)
+
+    def test_workspace_widgets_have_workspace_panel_as_parent(self):
+        session = self.FakeSession()
+        window = NashMainWindow(session, "user")
+
+        self.assertIs(window._workspace_widget.parentWidget(), window.workspace_panel)
+
+        window.app_list.setCurrentItem(self._find_app(window, "notes"))
+        self.assertIs(window._workspace_widget.parentWidget(), window.workspace_panel)
+
+        window.deleteLater()
 
     def test_unimplemented_app_keeps_placeholder_without_failing(self):
         session = self.FakeSession()
