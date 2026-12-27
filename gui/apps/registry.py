@@ -7,6 +7,7 @@ from PySide6.QtWidgets import QWidget
 
 from .context import ApplicationContext
 from .notes import NotesWidget
+from .tic_tac_toe import TicTacToeWidget
 
 
 ApplicationFactory = Callable[[ApplicationContext, QWidget | None], QWidget]
@@ -65,5 +66,10 @@ def create_default_registry() -> ApplicationRegistry:
         "notes",
         "Заметки",
         lambda context, parent: NotesWidget(context.notes_document, parent),
+    )
+    registry.register(
+        "tic_tac_toe",
+        "Крестики-нолики",
+        lambda context, parent: TicTacToeWidget(context.tic_tac_toe_game, parent),
     )
     return registry
