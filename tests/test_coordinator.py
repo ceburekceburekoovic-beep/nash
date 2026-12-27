@@ -140,6 +140,13 @@ class NashCoordinatorTests(unittest.TestCase):
         self.assertEqual(executed[0].payload["action_id"], proposal.action_id)
         self.assertTrue(executed[0].payload["allowed"])
 
+    def test_close_is_terminal_and_detaches_tick_handler(self):
+        self.coordinator.start()
+        self.assertTrue(self.coordinator.close(timeout=1.0))
+        self.assertEqual(self.bus.subscriber_count("cognitive.tick"), 0)
+        with self.assertRaises(RuntimeError):
+            self.coordinator.start()
+
     def test_dispatch_failure_releases_pending_tick_slot(self):
         def broken_dispatch(_callback):
             raise RuntimeError("dispatch failed")
