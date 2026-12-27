@@ -68,17 +68,24 @@ class NashSession(QObject):
 
     def set_input_root(self, root: QWidget | None) -> None:
         """Bind Nash's virtual mouse to its own active application widget."""
-        if root is not None and not isinstance(root, QWidget):
-            raise TypeError("root must be a QWidget or None")
+        if root is not None and (
+            not isinstance(root, QWidget) or not isValid(root)
+        ):
+            raise TypeError("root must be a live QWidget or None")
         current = self._input_root()
-        if current is root:
+        if current is root and (
+            root is not None or self._input_root_ref is None
+        ):
             return
         self.virtual_mouse.release_all_buttons()
         self._input_root_ref = weakref.ref(root) if root is not None else None
 
     def _input_root(self) -> QWidget | None:
         root = self._input_root_ref() if self._input_root_ref is not None else None
-        if root is None or not isValid(root):
+        if root is None:
+            return None
+        if not isValid(root):
+            self._input_root_ref = None
             return None
         return root
 
