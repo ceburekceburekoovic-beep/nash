@@ -174,6 +174,11 @@ class SafetyGate:
         """
         if not callable(executor):
             raise TypeError("executor must be callable")
+        if (
+            not isinstance(external_cancel_events, tuple)
+            or any(not isinstance(event, Event) for event in external_cancel_events)
+        ):
+            raise TypeError("external_cancel_events must be a tuple of Event objects")
         proposal = self._snapshot_proposal(proposal)
         cancel_event = Event()
 
