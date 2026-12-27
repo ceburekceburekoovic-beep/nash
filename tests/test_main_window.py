@@ -117,8 +117,7 @@ class MainWindowTests(unittest.TestCase):
                 window.app_list.currentItem().data(Qt.ItemDataRole.UserRole),
                 "chess",
             )
-        self.assertIs(session.input_root, nash_window._workspace_widget)
-        self.assertIsNot(session.input_root, user_window._workspace_widget)
+        self.assertIsNone(session.input_root)
 
         user_window.deleteLater()
         nash_window.deleteLater()
@@ -170,6 +169,8 @@ class MainWindowTests(unittest.TestCase):
             nash_window._workspace_widget.editor.toPlainText(),
             "Проверка общей заметки",
         )
+        self.assertIs(session.input_root, nash_window._workspace_widget)
+        self.assertIsNot(session.input_root, user_window._workspace_widget)
 
         user_window.deleteLater()
         nash_window.deleteLater()
