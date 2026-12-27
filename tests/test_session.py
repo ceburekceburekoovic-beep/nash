@@ -10,6 +10,7 @@ except ImportError:
     QApplication = None
 
 if QApplication is not None:
+    from core.event_bus import Event
     from gui.session import NashSession
 
 
@@ -64,6 +65,113 @@ class NashSessionTests(unittest.TestCase):
         bus.unsubscribe.assert_any_call("cognitive.tick", session._on_tick)
         with self.assertRaises(RuntimeError):
             session.start()
+
+
+    def _live_session(self):
+        session = NashSession()
+        session.start()
+        session.set_active_app("tic_tac_toe")
+        self.assertTrue(session.set_enabled(True))
+        return session
+
+    def _dispatch_one_tick(self, session, tick_index=1):
+        session.coordinator._on_cognitive_tick(
+            Event(
+                type="cognitive.tick",
+                source="test",
+                payload={"tick_index": tick_index},
+            )
+        )
+        self.app.processEvents()
+
+    def test_nash_move_runs_through_runtime_and_updates_shared_game(self):
+        session = self._live_session()
+        events = []
+        session.event_received.connect(events.append)
+        try:
+            self.assertTrue(session.tic_tac_toe_game.play(0, "X"))
+            self.assertTrue(session.queue_tic_tac_toe_move(4, "O"))
+            self.assertEqual(session.coordinator.queued_count, 1)
+            self.assertIsNone(session.coordinator.active_skill_id)
+
+            self._dispatch_one_tick(session, 42)
+
+            snapshot = session.tic_tac_toe_game.snapshot
+            self.assertEqual(snapshot.board[4], "O")
+            self.assertEqual(snapshot.current_player, "X")
+            executed = [event for event in events if event.type == "action.executed"]
+            self.assertEqual(len(executed), 1)
+            self.assertEqual(executed[0].payload["tick_index"], 42)
+            self.assertEqual(
+                executed[0].payload["result"],
+                {
+                    "status": "move_applied",
+                    "app_id": "tic_tac_toe",
+                    "index": 4,
+                    "player": "O",
+                    "moves": 2,
+                },
+            )
+        finally:
+            session.shutdown()
+
+    def test_stale_tic_tac_toe_move_is_reported_as_rejected(self):
+        session = self._live_session()
+        events = []
+        session.event_received.connect(events.append)
+        try:
+            self.assertTrue(session.tic_tac_toe_game.play(0, "X"))
+            self.assertTrue(session.queue_tic_tac_toe_move(4, "O"))
+            # Another input consumes the proposed cell before the queued action.
+            self.assertTrue(session.tic_tac_toe_game.play(4, "O"))
+
+            self._dispatch_one_tick(session)
+
+            rejected = [event for event in events if event.type == "action.rejected"]
+            self.assertEqual(len(rejected), 1)
+            self.assertEqual(
+                rejected[0].payload["reason"], "application_action_rejected"
+            )
+            self.assertEqual(session.tic_tac_toe_game.snapshot.moves, 2)
+        finally:
+            session.shutdown()
+
+    def test_switching_active_app_rejects_queued_game_action(self):
+        session = self._live_session()
+        events = []
+        session.event_received.connect(events.append)
+        try:
+            self.assertTrue(session.tic_tac_toe_game.play(0, "X"))
+            self.assertTrue(session.queue_tic_tac_toe_move(4, "O"))
+            session.set_active_app("notes")
+
+            self._dispatch_one_tick(session)
+
+            rejected = [event for event in events if event.type == "action.rejected"]
+            self.assertEqual(len(rejected), 1)
+            self.assertEqual(rejected[0].payload["reason"], "inactive_or_unknown_app")
+            self.assertEqual(session.tic_tac_toe_game.snapshot.moves, 1)
+        finally:
+            session.shutdown()
+
+    def test_off_clears_queued_game_action_before_next_tick(self):
+        session = self._live_session()
+        events = []
+        session.event_received.connect(events.append)
+        try:
+            self.assertTrue(session.tic_tac_toe_game.play(0, "X"))
+            self.assertTrue(session.queue_tic_tac_toe_move(4, "O"))
+            self.assertTrue(session.set_enabled(False))
+            self.assertEqual(session.coordinator.queued_count, 0)
+
+            self._dispatch_one_tick(session)
+
+            self.assertEqual(session.tic_tac_toe_game.snapshot.moves, 1)
+            self.assertFalse(
+                any(event.type in {"action.executed", "action.rejected"} for event in events)
+            )
+        finally:
+            session.shutdown()
 
     def test_successful_shutdown_schedules_dispatcher_deletion(self):
         session, _coordinator, dispatcher, _bus = self._build_session(
