@@ -215,6 +215,55 @@ class SafetyGateTests(unittest.TestCase):
         )
         self.assertEqual(self.gate._active_executions, {})
 
+
+    def test_direct_execution_is_tracked_and_blocks_resume(self):
+        proposal = self.proposal(payload={"x": 10, "y": 20})
+        entered = threading.Event()
+        release = threading.Event()
+        result = []
+
+        def executor(context):
+            entered.set()
+            release.wait(1.0)
+            context.raise_if_cancelled()
+            return "unexpected"
+
+        worker = threading.Thread(
+            target=lambda: result.append(self.gate.execute(proposal, "pong", executor))
+        )
+        worker.start()
+        self.assertTrue(entered.wait(1.0))
+        self.assertEqual(self.gate.active_execution_count, 1)
+
+        self.assertTrue(self.gate.set_paused(True))
+        # A direct SafetyGate caller must not bypass the active-execution fence.
+        self.assertFalse(self.gate.set_paused(False))
+        self.assertTrue(self.gate.is_paused)
+
+        release.set()
+        worker.join(1.0)
+        self.assertFalse(worker.is_alive())
+        self.assertEqual(self.gate.active_execution_count, 0)
+        self.assertFalse(result[0][0].allowed)
+        self.assertEqual(result[0][0].reason, "cancelled_during_execution")
+
+        self.assertTrue(self.gate.set_paused(False))
+        self.assertFalse(self.gate.is_paused)
+
+    def test_active_execution_count_returns_to_zero_after_executor_error(self):
+        proposal = self.proposal(payload={"x": 10, "y": 20})
+        decision, result = self.gate.execute(
+            proposal, "pong", lambda _context: (_ for _ in ()).throw(RuntimeError())
+        )
+        self.assertFalse(decision.allowed)
+        self.assertEqual(decision.reason, "execution_failed")
+        self.assertIsNone(result)
+        self.assertEqual(self.gate.active_execution_count, 0)
+
+    def test_execute_rejects_non_proposal(self):
+        with self.assertRaises(TypeError):
+            self.gate.execute(object(), "pong", lambda _context: None)
+
     def test_execute_requires_callable(self):
         with self.assertRaises(TypeError):
             self.gate.execute(self.proposal(), "pong", None)
