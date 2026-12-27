@@ -231,6 +231,34 @@ class ActionRuntimeTests(unittest.TestCase):
         )
         self.assertEqual(seen, [10])
 
+
+    def test_new_skill_waits_until_cancelled_skill_action_stops(self):
+        self.runtime.begin_skill("old_skill")
+        self.runtime.submit(self.proposal("old_skill"))
+        entered = threading.Event()
+        release = threading.Event()
+        output = []
+
+        def executor(context):
+            entered.set()
+            release.wait(1.0)
+            context.raise_if_cancelled()
+
+        worker = threading.Thread(
+            target=lambda: output.append(self.runtime.execute_next("pong", executor))
+        )
+        worker.start()
+        self.assertTrue(entered.wait(1.0))
+        self.assertTrue(self.runtime.cancel_skill("old_skill"))
+        with self.assertRaises(RuntimeError):
+            self.runtime.begin_skill("new_skill")
+
+        release.set()
+        worker.join(1.0)
+        self.assertFalse(worker.is_alive())
+        self.runtime.begin_skill("new_skill")
+        self.assertEqual(self.runtime.active_skill_id, "new_skill")
+
     def test_completing_skill_cancels_its_running_action(self):
         self.runtime.begin_skill("finish_me")
         self.runtime.submit(self.proposal("finish_me"))
