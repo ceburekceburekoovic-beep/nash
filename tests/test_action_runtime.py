@@ -44,7 +44,7 @@ class ActionRuntimeTests(unittest.TestCase):
         self.runtime.pause()
         self.runtime.resume()
 
-        self.assertFalse(session.cancelled is False)
+        self.assertTrue(session.cancelled)
         self.assertEqual(self.runtime.queued_count, 0)
         self.assertIsNone(self.runtime.active_skill_id)
         self.assertIsNone(self.runtime.execute_next("pong", lambda _ctx: None))
