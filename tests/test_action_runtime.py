@@ -223,9 +223,6 @@ class ActionRuntimeTests(unittest.TestCase):
 
     def test_submit_snapshots_mutable_payload(self):
         proposal = self.proposal()
-        proposal.payload["x"] = 99
-        # Build a new proposal and mutate it only after it has been queued.
-        proposal = self.proposal()
         self.assertTrue(self.runtime.submit(proposal))
         proposal.payload["x"] = 99
         seen = []
