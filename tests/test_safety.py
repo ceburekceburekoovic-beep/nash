@@ -423,7 +423,7 @@ class SafetyGateTests(unittest.TestCase):
 
     def test_virtual_keyboard_actions_reject_invalid_keys_and_extra_fields(self):
         invalid_keys = (
-            True, False, 0, 1, 1.5, None, [], {}, "", " ", "\\t",
+            True, False, 0, 1, 1.5, None, [], {}, "", " ", "\t",
             "A", "CTRL", "ctrl+c", "shift+a", "insert", "caps_lock",
         )
         for action_type in ("key_down", "key_up"):
