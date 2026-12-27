@@ -119,13 +119,18 @@ class QtVirtualMouseAdapterTests(unittest.TestCase):
     def test_destroyed_child_aborts_gesture_without_releasing_to_neighbor(self):
         neighbor = RecordingWidget(self.root)
         neighbor.setGeometry(100, 100, 200, 200)
+        neighbor.hide()
+        self.app.processEvents()
+        self.assertIs(self.root.childAt(QPoint(150, 150)), self.child)
+
+        self.mouse.button_down(self.root, 150, 150, "left")
+        self.assertEqual(len(self.child.received), 1)
+        self._destroy_deferred(self.child)
+        self.assertFalse(isValid(self.child))
+
         neighbor.show()
         self.app.processEvents()
         self.assertIs(self.root.childAt(QPoint(150, 150)), neighbor)
-
-        self.mouse.button_down(self.root, 150, 150, "left")
-        self._destroy_deferred(self.child)
-        self.assertFalse(isValid(self.child))
 
         with self.assertRaises(VirtualMouseError) as raised:
             self.mouse.button_up(self.root, 150, 150, "left")
