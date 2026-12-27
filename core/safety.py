@@ -49,6 +49,7 @@ class SafetyDecision:
     reason: str
     action_id: str
     active_app_id: str | None = None
+    error_type: str | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -220,11 +221,16 @@ class SafetyGate:
             return self._decision(
                 False, "cancelled_during_execution", proposal, active_app_id
             ), None
-        except Exception:
-            # Keep the action ID in diagnostics without exposing exception text to UI.
+        except Exception as error:
+            # Expose only the exception class to the event journal, never its
+            # message, which may contain user data or implementation details.
             logger.exception("Action executor failed (action_id=%s)", proposal.action_id)
             return self._decision(
-                False, "execution_failed", proposal, active_app_id
+                False,
+                "execution_failed",
+                proposal,
+                active_app_id,
+                error_type=type(error).__name__,
             ), None
         finally:
             with self._lock:
@@ -236,8 +242,12 @@ class SafetyGate:
         reason: str,
         proposal: ActionProposal,
         active_app_id: str | None,
+        *,
+        error_type: str | None = None,
     ) -> SafetyDecision:
-        return SafetyDecision(allowed, reason, proposal.action_id, active_app_id)
+        return SafetyDecision(
+            allowed, reason, proposal.action_id, active_app_id, error_type
+        )
 
     @staticmethod
     def _valid_active_app(
