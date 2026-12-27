@@ -53,22 +53,19 @@ class TicTacToeGame(QObject):
         """Apply a move only when index, player, and game state are valid."""
         if isinstance(index, bool) or not isinstance(index, int) or not 0 <= index < 9:
             return False
-        if player not in {"X", "O"} or player != self._current_player:
+        if not isinstance(player, str) or player not in ("X", "O") or player != self._current_player:
             return False
         if self._board[index] is not None or self._winner is not None or self._draw:
             return False
 
         self._board[index] = player
         self._moves += 1
-        self._winner = next(
-            (
-                player
-                for a, b, c in WINNING_LINES
-                if (player := self._board[a]) is not None
-                and player == self._board[b] == self._board[c]
-            ),
-            None,
-        )
+        self._winner = None
+        for first, second, third in WINNING_LINES:
+            mark = self._board[first]
+            if mark is not None and mark == self._board[second] == self._board[third]:
+                self._winner = mark
+                break
         self._draw = self._winner is None and self._moves == 9
         if not self._winner and not self._draw:
             self._current_player = "O" if player == "X" else "X"
