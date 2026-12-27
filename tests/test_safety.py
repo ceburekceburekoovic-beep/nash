@@ -105,6 +105,10 @@ class SafetyGateTests(unittest.TestCase):
         cases = (
             ("click", {"x": 0, "y": 599}),
             ("move", {"x": 799, "y": 599}),
+            ("mouse_move", {"x": 799, "y": 599}),
+            ("mouse_down", {"x": 10, "y": 20, "button": "left"}),
+            ("mouse_up", {"x": 10, "y": 20, "button": "right"}),
+            ("mouse_click", {"x": 10, "y": 20, "button": "middle"}),
             ("key_press", {"key": "space"}),
             ("key_release", {"key": "space"}),
             ("scroll", {"dx": 0, "dy": -120}),
@@ -121,6 +125,11 @@ class SafetyGateTests(unittest.TestCase):
     def test_invalid_payloads_are_rejected(self):
         cases = (
             ("click", {"x": 1, "y": 1, "button": "sideways"}),
+            ("mouse_down", {"x": 1, "y": 1, "button": "sideways"}),
+            ("mouse_up", {"x": 1, "y": 1, "button": "sideways"}),
+            ("mouse_click", {"x": 1, "y": 1, "button": "sideways"}),
+            ("mouse_down", {"x": 1, "y": 1, "button": True}),
+            ("mouse_up", {"x": 1, "y": 1, "button": None}),
             ("key_press", {"key": ""}),
             ("key_release", {"key": "x" * 33}),
             ("scroll", {"dx": 1001, "dy": 0}),
