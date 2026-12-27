@@ -70,6 +70,13 @@ class SafetyGateTests(unittest.TestCase):
                 )
                 self.assertEqual(decision.code, "stale_epoch")
 
+        # Supplying an active epoch enables enforcement even when the
+        # explicit compatibility flag is omitted.
+        decision = self.gate.evaluate(
+            proposal, "pong", active_app_epoch=3
+        )
+        self.assertEqual(decision.code, "stale_epoch")
+
     def test_action_must_target_active_app(self):
         decision = self.gate.evaluate(self.proposal(payload={"x": 10, "y": 20}), "chess")
         self.assertFalse(decision.allowed)

@@ -322,7 +322,8 @@ class SafetyGate:
             or active_app_epoch < 0
         ):
             return "stale_epoch"
-        if enforce_app_epoch and proposal.app_epoch is None:
+        epoch_control_enabled = enforce_app_epoch or active_app_epoch is not None
+        if epoch_control_enabled and proposal.app_epoch is None:
             return "stale_epoch"
         if proposal.app_epoch is not None and (
             active_app_epoch is None or proposal.app_epoch != active_app_epoch
