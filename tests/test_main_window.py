@@ -56,6 +56,7 @@ class MainWindowTests(unittest.TestCase):
             self.coordinator = MainWindowTests.FakeCoordinator()
             self.active_app_id = None
             self.shutdown_called = False
+            self.input_root = None
             self.notes_document = NotesDocument()
             self.tic_tac_toe_game = TicTacToeGame()
             self.application_context = ApplicationContext(
@@ -68,6 +69,9 @@ class MainWindowTests(unittest.TestCase):
                 return
             self.active_app_id = app_id
             self.status_changed.emit()
+
+        def set_input_root(self, root):
+            self.input_root = root
 
         def set_enabled(self, enabled):
             paused = not enabled
@@ -113,6 +117,8 @@ class MainWindowTests(unittest.TestCase):
                 window.app_list.currentItem().data(Qt.ItemDataRole.UserRole),
                 "chess",
             )
+        self.assertIs(session.input_root, nash_window._workspace_widget)
+        self.assertIsNot(session.input_root, user_window._workspace_widget)
 
         user_window.deleteLater()
         nash_window.deleteLater()
@@ -126,6 +132,7 @@ class MainWindowTests(unittest.TestCase):
         user_window._clear_active_app()
 
         self.assertIsNone(session.active_app_id)
+        self.assertIsNone(session.input_root)
         for window in (user_window, nash_window):
             self.assertEqual(window.active_app_label.text(), "Рабочая область")
             self.assertIsNone(window.app_list.currentItem())
