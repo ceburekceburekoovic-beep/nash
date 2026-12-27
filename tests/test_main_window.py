@@ -139,6 +139,27 @@ class MainWindowTests(unittest.TestCase):
         user_window.deleteLater()
         nash_window.deleteLater()
 
+
+    def test_closing_nash_window_unbinds_input_without_closing_session(self):
+        session = self.FakeSession()
+        user_window = NashMainWindow(session, "user")
+        nash_window = NashMainWindow(session, "nash")
+        user_window.app_list.setCurrentItem(self._find_app(user_window, "notes"))
+        self.assertIs(session.input_root, nash_window._workspace_widget)
+
+        nash_window.close()
+
+        self.assertIsNone(session.input_root)
+        self.assertFalse(session.shutdown_called)
+
+        user_window.app_list.setCurrentItem(
+            self._find_app(user_window, "tic_tac_toe")
+        )
+        self.assertIsNone(session.input_root)
+
+        user_window.deleteLater()
+        nash_window.deleteLater()
+
     def test_closing_one_window_keeps_shared_session_for_other(self):
         session = self.FakeSession()
         user_window = NashMainWindow(session, "user")
