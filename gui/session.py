@@ -43,6 +43,7 @@ class NashSession(QObject):
         self._active_app_id: str | None = None
         self._app_epoch = 0
         self._app_state_lock = RLock()
+        self._app_transitioning = False
         self._closed = False
         self._input_root_ref: weakref.ReferenceType[QWidget] | None = None
         self.virtual_mouse = QtVirtualMouseAdapter()
@@ -309,11 +310,15 @@ class NashSession(QObject):
         # transition and emergency release in one critical section so no
         # observer can pair a new epoch with a pre-transition held gesture.
         with self._app_state_lock:
-            if app_id == self._active_app_id:
+            if app_id == self._active_app_id or self._app_transitioning:
                 return
-            self.virtual_mouse.release_all_buttons()
-            self._active_app_id = app_id
-            self._app_epoch += 1
+            self._app_transitioning = True
+            try:
+                self.virtual_mouse.release_all_buttons()
+                self._active_app_id = app_id
+                self._app_epoch += 1
+            finally:
+                self._app_transitioning = False
         self.status_changed.emit()
 
     def _assert_gui_thread(self) -> None:
