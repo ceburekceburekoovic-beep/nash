@@ -8,12 +8,11 @@ try:
 except ImportError:
     QApplication = None
 
-from gui.apps.tic_tac_toe import TicTacToeGame
-
 if QApplication is not None:
-    from gui.apps.tic_tac_toe import TicTacToeWidget
+    from gui.apps.tic_tac_toe import TicTacToeGame, TicTacToeWidget
 
 
+@unittest.skipIf(QApplication is None, "PySide6 is not installed")
 class TicTacToeModelTests(unittest.TestCase):
     def setUp(self):
         self.game = TicTacToeGame()
