@@ -26,8 +26,15 @@ class ApplicationRegistry:
         self._specs: dict[str, ApplicationSpec] = {}
 
     def register(self, app_id: str, title: str, factory: ApplicationFactory) -> None:
-        if not app_id or not title or not callable(factory):
-            raise ValueError("app_id, title, and a callable factory are required")
+        if not isinstance(app_id, str) or not app_id.strip():
+            raise ValueError("app_id must be a non-empty string")
+        if not isinstance(title, str) or not title.strip():
+            raise ValueError("title must be a non-empty string")
+        if not callable(factory):
+            raise ValueError("factory must be callable")
+
+        app_id = app_id.strip()
+        title = title.strip()
         if app_id in self._specs:
             raise ValueError(f"Application {app_id!r} is already registered")
         self._specs[app_id] = ApplicationSpec(app_id, title, factory)
