@@ -150,6 +150,26 @@ class NashCoordinatorTests(unittest.TestCase):
         self.assertEqual(errors, [])
         self.assertEqual(self.calls, [])
 
+    def test_active_snapshot_rejects_proposal_without_epoch(self):
+        rejected = []
+        errors = []
+        self.bus.subscribe("action.rejected", rejected.append)
+        self.bus.subscribe("coordinator.error", errors.append)
+        proposal = ActionProposal(
+            app_id="pong",
+            action_type="click",
+            payload={"x": 10, "y": 20},
+        )
+        self.coordinator.start()
+        self.coordinator.resume()
+        self.assertTrue(self.coordinator.submit_action(proposal))
+        self.coordinator._on_cognitive_tick(self.tick(9))
+        self.ui_callbacks.pop(0)()
+        self.assertEqual(len(rejected), 1)
+        self.assertEqual(rejected[0].payload["code"], "stale_epoch")
+        self.assertEqual(errors, [])
+        self.assertEqual(self.calls, [])
+
     def test_paused_submission_is_a_normal_rejection(self):
         rejected = []
         errors = []
