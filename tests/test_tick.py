@@ -100,6 +100,27 @@ class CognitiveTickTests(unittest.TestCase):
 
         self.assertLessEqual(len(received), 3)
 
+    def test_slow_subscriber_does_not_cause_catch_up_burst(self):
+        received = []
+
+        def slow_handler(event):
+            received.append(event)
+            if len(received) == 1:
+                time.sleep(0.11)
+
+        self.bus.subscribe("cognitive.tick", slow_handler)
+        clock = CognitiveTick(self.bus, interval_seconds=0.03)
+        clock.start()
+        self.assertTrue(self.wait_for_count(received, 2, timeout=1.0))
+        clock.stop(timeout=1.0)
+
+        # The second tick must wait for the next future deadline instead of
+        # firing immediately after the slow first subscriber returns.
+        self.assertGreater(
+            received[1].payload["emitted_at"] - received[0].payload["emitted_at"],
+            0.10,
+        )
+
     def test_invalid_interval_is_rejected(self):
         with self.assertRaises(ValueError):
             CognitiveTick(self.bus, interval_seconds=0)
