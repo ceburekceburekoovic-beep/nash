@@ -195,6 +195,10 @@ class QtVirtualMouseAdapter:
         local_position = target.mapFrom(root, root_position)
         window_position = target.mapTo(root.window(), local_position)
         global_position = target.mapToGlobal(local_position)
+        if event_type == QEvent.Type.MouseMove:
+            # QWidget suppresses hover moves by default when mouse tracking is
+            # disabled. Virtual movement must remain observable without a press.
+            target.setMouseTracking(True)
         event = QMouseEvent(
             event_type,
             QPointF(local_position),

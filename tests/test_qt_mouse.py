@@ -65,6 +65,7 @@ class QtVirtualMouseAdapterTests(unittest.TestCase):
 
     def test_move_is_delivered_to_widget_under_virtual_cursor(self):
         self.assertEqual(self.mouse.move_to(self.root, 150, 150), (150, 150))
+        self.assertTrue(self.child.hasMouseTracking())
         self.assertEqual(len(self.child.received), 1)
         event_type, local, button, buttons = self.child.received[0]
         self.assertEqual(event_type, QEvent.Type.MouseMove)
