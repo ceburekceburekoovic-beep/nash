@@ -378,6 +378,58 @@ class NashSessionTests(unittest.TestCase):
             session.shutdown()
             self._destroy_mouse_root(root)
 
+
+    def test_explicit_mouse_up_releases_a_queued_mouse_down(self):
+        session = self._live_session()
+        root, child = self._create_mouse_root(session)
+        try:
+            self.assertTrue(session.queue_mouse_down(150, 150, "left"))
+            self._dispatch_one_tick(session, 51)
+            self.assertEqual(session.virtual_mouse.pressed_buttons, frozenset({"left"}))
+
+            self.assertTrue(session.queue_mouse_up(150, 150, "left"))
+            self._dispatch_one_tick(session, 52)
+
+            self.assertEqual(session.virtual_mouse.pressed_buttons, frozenset())
+            self.assertEqual([entry[0] for entry in child.received], ["down", "up"])
+        finally:
+            session.shutdown()
+            self._destroy_mouse_root(root)
+
+    def test_stale_mouse_epoch_is_rejected_before_qt_injection(self):
+        session = self._live_session()
+        root, child = self._create_mouse_root(session)
+        events = []
+        session.event_received.connect(events.append)
+        try:
+            self.assertTrue(session.queue_mouse_move(150, 150))
+            session.set_active_app("notes")
+            session.set_active_app("tic_tac_toe")
+
+            self._dispatch_one_tick(session, 53)
+
+            self.assertEqual(child.received, [])
+            rejected = [event for event in events if event.type == "action.rejected"]
+            self.assertEqual(len(rejected), 1)
+            self.assertEqual(rejected[0].payload["code"], "stale_epoch")
+            self.assertFalse(any(event.type == "coordinator.error" for event in events))
+        finally:
+            session.shutdown()
+            self._destroy_mouse_root(root)
+
+    def test_shutdown_releases_a_held_mouse_button(self):
+        session = self._live_session()
+        root, child = self._create_mouse_root(session)
+        self.assertTrue(session.queue_mouse_down(150, 150, "left"))
+        self._dispatch_one_tick(session, 54)
+        self.assertEqual(session.virtual_mouse.pressed_buttons, frozenset({"left"}))
+
+        session.shutdown()
+
+        self.assertEqual(session.virtual_mouse.pressed_buttons, frozenset())
+        self.assertEqual([entry[0] for entry in child.received], ["down", "up"])
+        self._destroy_mouse_root(root)
+
     def test_real_worker_tick_dispatches_mouse_click_to_gui_thread(self):
         session = self._live_session(interval_seconds=0.02)
         root, child = self._create_mouse_root(session)
