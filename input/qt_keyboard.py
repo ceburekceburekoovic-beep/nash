@@ -98,9 +98,13 @@ class QtVirtualKeyboardAdapter:
         target = self._resolve_sequence_target(root)
         if self._grab_target is None:
             self._begin_sequence(root, target)
+        modifiers_before = self._state.pressed_modifiers
         self._state.key_down(key)
         try:
-            self._send_key_event(target, QEvent.Type.KeyPress, key, False)
+            self._send_key_event(
+                target, QEvent.Type.KeyPress, key, False,
+                modifiers_before if key in MODIFIERS else None,
+            )
         except RuntimeError as error:
             self._reset_without_events()
             raise VirtualKeyboardError(
@@ -119,9 +123,13 @@ class QtVirtualKeyboardAdapter:
         if not is_pressed:
             return self._state.key_up(key)
         target = self._resolve_sequence_target(root)
+        modifiers_before = self._state.pressed_modifiers
         self._state.key_up(key)
         try:
-            self._send_key_event(target, QEvent.Type.KeyRelease, key, False)
+            self._send_key_event(
+                target, QEvent.Type.KeyRelease, key, False,
+                modifiers_before if key in MODIFIERS else None,
+            )
         except RuntimeError as error:
             self._reset_without_events()
             raise VirtualKeyboardError(
@@ -142,8 +150,6 @@ class QtVirtualKeyboardAdapter:
         try:
             if released and root is not None and target is not None:
                 for key in released:
-                    if key in MODIFIERS:
-                        remaining_modifiers.discard(key)
                     try:
                         self._send_key_event(
                             target, QEvent.Type.KeyRelease, key, False,
@@ -151,7 +157,9 @@ class QtVirtualKeyboardAdapter:
                         )
                     except RuntimeError:
                         # Keep attempting the remaining releases; never redirect.
-                        continue
+                        pass
+                    if key in MODIFIERS:
+                        remaining_modifiers.discard(key)
         except RuntimeError:
             # Qt objects can be destroyed between validity checking and delivery.
             pass
