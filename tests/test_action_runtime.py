@@ -365,12 +365,12 @@ class ActionRuntimeTests(unittest.TestCase):
         worker.start()
         self.assertTrue(entered.wait(1.0))
 
-        decision, result = self.runtime.execute_next(
-            "pong", lambda _context: "should wait"
+        # Runtime detects the occupied gate before dequeuing or invoking an
+        # executor. It does not emit repeated execution_in_progress results.
+        decision = self.runtime.execute_next(
+            "pong", lambda _context: self.fail("executor must not run")
         )
-        self.assertFalse(decision.allowed)
-        self.assertEqual(decision.reason, "execution_in_progress")
-        self.assertIsNone(result)
+        self.assertIsNone(decision)
         self.assertEqual(self.runtime.queued_count, 1)
 
         release.set()
@@ -382,6 +382,99 @@ class ActionRuntimeTests(unittest.TestCase):
         self.assertTrue(decision.allowed)
         self.assertEqual(result, "queued")
         self.assertEqual(self.runtime.queued_count, 0)
+
+
+    def test_dequeued_action_reserves_capacity_until_busy_retry_is_resolved(self):
+        for _ in range(3):
+            self.assertTrue(self.runtime.submit(self.proposal()))
+
+        gate_execute = self.gate.execute
+        runtime_entered_gate = threading.Event()
+        allow_runtime_gate = threading.Event()
+        direct_entered = threading.Event()
+        release_direct = threading.Event()
+        direct_output = []
+        runtime_output = []
+
+        def delayed_runtime_gate(*args, **kwargs):
+            runtime_entered_gate.set()
+            allow_runtime_gate.wait(1.0)
+            return gate_execute(*args, **kwargs)
+
+        self.gate.execute = delayed_runtime_gate
+
+        runtime_worker = threading.Thread(
+            target=lambda: runtime_output.append(
+                self.runtime.execute_next("pong", lambda _ctx: "must not run")
+            )
+        )
+        runtime_worker.start()
+        self.assertTrue(runtime_entered_gate.wait(1.0))
+
+        # One item is dequeued, but its capacity remains reserved.
+        self.assertEqual(self.runtime.queued_count, 2)
+        self.assertFalse(self.runtime.submit(self.proposal()))
+
+        def direct_executor(_context):
+            direct_entered.set()
+            release_direct.wait(1.0)
+            return "direct"
+
+        direct_worker = threading.Thread(
+            target=lambda: direct_output.append(
+                gate_execute(self.proposal(), "pong", direct_executor)
+            )
+        )
+        direct_worker.start()
+        self.assertTrue(direct_entered.wait(1.0))
+
+        allow_runtime_gate.set()
+        runtime_worker.join(1.0)
+        self.assertFalse(runtime_worker.is_alive())
+        self.assertEqual(runtime_output[0][0].reason, "execution_in_progress")
+        # Reserved capacity guarantees the original proposal is restored.
+        self.assertEqual(self.runtime.queued_count, 3)
+
+        release_direct.set()
+        direct_worker.join(1.0)
+        self.assertFalse(direct_worker.is_alive())
+        self.assertTrue(direct_output[0][0].allowed)
+
+        self.gate.execute = gate_execute
+        self.assertTrue(self.runtime.pause())
+        self.assertEqual(self.runtime.queued_count, 0)
+        self.assertEqual(self.runtime._reserved_queue_slots, 0)
+
+    def test_runtime_returns_none_without_dequeue_when_gate_already_busy(self):
+        entered = threading.Event()
+        release = threading.Event()
+        direct_output = []
+
+        def direct_executor(_context):
+            entered.set()
+            release.wait(1.0)
+            return "direct"
+
+        direct_worker = threading.Thread(
+            target=lambda: direct_output.append(
+                self.gate.execute(self.proposal(), "pong", direct_executor)
+            )
+        )
+        direct_worker.start()
+        self.assertTrue(entered.wait(1.0))
+
+        self.runtime.submit(self.proposal())
+        calls = []
+        self.assertIsNone(
+            self.runtime.execute_next("pong", lambda _ctx: calls.append(True))
+        )
+        self.assertEqual(calls, [])
+        self.assertEqual(self.runtime.queued_count, 1)
+
+        release.set()
+        direct_worker.join(1.0)
+        self.assertFalse(direct_worker.is_alive())
+        self.assertTrue(direct_output[0][0].allowed)
 
     def test_executor_failure_releases_runtime_and_allows_resume(self):
         self.runtime.submit(self.proposal())
