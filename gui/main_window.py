@@ -1,6 +1,6 @@
 from __future__ import annotations
 
-from PySide6.QtCore import Qt
+from PySide6.QtCore import QSignalBlocker, Qt
 from PySide6.QtGui import QCloseEvent
 from PySide6.QtWidgets import (
     QFrame,
@@ -16,8 +16,7 @@ from PySide6.QtWidgets import (
     QTabWidget,
     QVBoxLayout,
     QWidget,
-    QApplication,
-)
+ )
 
 from .session import NashSession
 
@@ -209,19 +208,9 @@ class NashMainWindow(QMainWindow):
         if not app_id:
             return
         self.session.set_active_app(app_id)
-        self.active_app_label.setText(current.text().strip())
-        self.workspace_placeholder.setText(
-            f"{current.text().strip()}\n\nМодуль приложения пока не подключён."
-        )
 
     def _clear_active_app(self) -> None:
-        self.app_list.clearSelection()
-        self.app_list.setCurrentItem(None)
         self.session.set_active_app(None)
-        self.active_app_label.setText("Рабочая область")
-        self.workspace_placeholder.setText(
-            "Выбери игру или приложение слева\n\nЗдесь будет отображаться его интерфейс."
-        )
 
     def _on_power_toggled(self, enabled: bool) -> None:
         changed = self.session.set_enabled(enabled)
@@ -243,11 +232,39 @@ class NashMainWindow(QMainWindow):
         self.power_button.style().polish(self.power_button)
         self.power_button.blockSignals(False)
         app_id = self.session.active_app_id
+        self._sync_active_app_ui(app_id)
         self.active_status.setText(f"Приложение: {app_id or 'нет'}")
         self.queue_status.setText(f"Очередь: {self.session.coordinator.queued_count}")
         self.drop_status.setText(
             f"Пропуски: {self.session.coordinator.dropped_tick_count}"
         )
+
+    def _sync_active_app_ui(self, app_id: str | None) -> None:
+        selected_item = None
+        selected_label = None
+        if app_id is not None:
+            for index in range(self.app_list.count()):
+                item = self.app_list.item(index)
+                if item.data(Qt.ItemDataRole.UserRole) == app_id:
+                    selected_item = item
+                    selected_label = item.text().strip()
+                    break
+
+        blocker = QSignalBlocker(self.app_list)
+        self.app_list.setCurrentItem(selected_item)
+        del blocker
+
+        if selected_label is None:
+            self.active_app_label.setText("Рабочая область")
+            self.workspace_placeholder.setText(
+                "Выбери игру или приложение слева\n\n"
+                "Здесь будет отображаться его интерфейс."
+            )
+        else:
+            self.active_app_label.setText(selected_label)
+            self.workspace_placeholder.setText(
+                f"{selected_label}\n\nМодуль приложения пока не подключён."
+            )
 
     def _refresh_tick(self, tick_index: int) -> None:
         self.tick_status.setText(f"Тики: {tick_index}")
@@ -262,12 +279,9 @@ class NashMainWindow(QMainWindow):
         self.chat_view.appendPlainText(f"[{event_type}] {payload}")
 
     def closeEvent(self, event: QCloseEvent) -> None:
-        if not self._closing:
-            self._closing = True
-            self.session.shutdown()
-            app = QApplication.instance()
-            if app is not None:
-                app.quit()
+        # The session is shared by both windows. QApplication.aboutToQuit is
+        # the single shutdown point after the last window has closed.
+        self._closing = True
         event.accept()
 
     @staticmethod
