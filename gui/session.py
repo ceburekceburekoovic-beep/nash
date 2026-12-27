@@ -63,8 +63,6 @@ class NashSession(QObject):
     def set_active_app(self, app_id: str | None) -> None:
         if self._closed:
             return
-        if app_id is not None and not self.application_registry.contains(app_id):
-            raise KeyError(f"Unknown application: {app_id}")
         if app_id == self._active_app_id:
             return
         self._active_app_id = app_id
