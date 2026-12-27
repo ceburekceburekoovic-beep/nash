@@ -5,7 +5,7 @@ import unittest
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 
 try:
-    from PySide6.QtCore import QEvent, Qt
+    from PySide6.QtCore import QEvent, QPoint, Qt
     from PySide6.QtWidgets import QApplication, QWidget
 except ImportError:
     QApplication = None
@@ -68,7 +68,7 @@ class QtVirtualMouseAdapterTests(unittest.TestCase):
         self.assertEqual(len(self.child.received), 1)
         event_type, local, button, buttons = self.child.received[0]
         self.assertEqual(event_type, QEvent.Type.MouseMove)
-        self.assertEqual(local, self.child.rect().topLeft() + Qt.QPoint(50, 50) if hasattr(Qt, "QPoint") else local)
+        self.assertEqual(local, QPoint(50, 50))
         self.assertEqual(button, Qt.MouseButton.NoButton)
         self.assertEqual(buttons, Qt.MouseButton.NoButton)
 
@@ -108,6 +108,12 @@ class QtVirtualMouseAdapterTests(unittest.TestCase):
         self.assertEqual(releases[1][2], Qt.MouseButton.RightButton)
         self.assertEqual(releases[1][3], Qt.MouseButton.NoButton)
         self.assertEqual(self.mouse.release_all_buttons(), ())
+
+    def test_release_all_still_clears_state_when_root_is_hidden(self):
+        self.mouse.button_down(self.root, 150, 150, "left")
+        self.root.hide()
+        self.assertEqual(self.mouse.release_all_buttons(), ("left",))
+        self.assertEqual(self.mouse.pressed_buttons, frozenset())
 
     def test_invalid_down_and_up_do_not_change_state(self):
         with self.assertRaises(VirtualMouseError):

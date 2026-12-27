@@ -44,6 +44,7 @@ class QtVirtualMouseAdapter:
         self._state = state if state is not None else VirtualMouseState()
         self._grab_root: weakref.ReferenceType[QWidget] | None = None
         self._grab_target: weakref.ReferenceType[QWidget] | None = None
+        self._last_projected_pos: tuple[int, int] | None = None
 
     @property
     def state(self) -> VirtualMouseState:
@@ -61,6 +62,7 @@ class QtVirtualMouseAdapter:
         self._assert_gui_thread()
         point = self._project(root, x, y)
         self._state.move_to(x, y)
+        self._last_projected_pos = point
         target = self._resolve_target(root, point)
         try:
             self._send_mouse_event(
@@ -83,6 +85,7 @@ class QtVirtualMouseAdapter:
         point = self._project(root, x, y)
         target = self._resolve_target(root, point)
         self._state.button_down(x, y, button)
+        self._last_projected_pos = point
         if self._grab_target is None:
             self._grab_root = weakref.ref(root)
             self._grab_target = weakref.ref(target)
@@ -107,6 +110,7 @@ class QtVirtualMouseAdapter:
         point = self._project(root, x, y)
         target = self._resolve_target(root, point)
         self._state.button_up(x, y, button)
+        self._last_projected_pos = point
         try:
             self._send_mouse_event(
                 root,
@@ -127,22 +131,23 @@ class QtVirtualMouseAdapter:
         """Release held Qt buttons even when normal action authorization is OFF.
 
         This is an emergency cleanup path for OFF, application switches, and
-        shutdown. It is idempotent and always clears the model state.
+        shutdown. It is idempotent and always clears the model state. The last
+        projected widget-local position is reused, even if the widget has
+        since been resized or hidden.
         """
         self._assert_gui_thread()
         released = self._state.release_all_buttons()
         root = self._dereference(self._grab_root)
         target = self._dereference(self._grab_target)
-        point = self._state.cursor_pos
+        point = self._last_projected_pos
         try:
             if released and root is not None and target is not None and point is not None:
-                projection = self._project(root, *point)
                 for index, name in enumerate(released):
                     remaining = frozenset(released[index + 1 :])
                     self._send_mouse_event(
                         root,
                         target,
-                        projection,
+                        point,
                         QEvent.Type.MouseButtonRelease,
                         _BUTTONS[name],
                         self._qt_buttons(remaining),
@@ -160,7 +165,8 @@ class QtVirtualMouseAdapter:
             raise TypeError("root must be a QWidget")
         if not root.isVisible() or not root.isEnabled():
             raise VirtualMouseError(
-                "target_unavailable", "The active application widget is not visible and enabled"
+                "target_unavailable",
+                "The active application widget is not visible and enabled",
             )
         result: ProjectionResult = project_workspace_to_widget(
             x, y, (0, 0, root.width(), root.height())
