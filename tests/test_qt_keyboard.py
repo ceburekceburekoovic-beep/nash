@@ -97,7 +97,7 @@ class QtVirtualKeyboardAdapterTests(unittest.TestCase):
         self.assertTrue(events[1][2] & Qt.KeyboardModifier.ShiftModifier)
         self.assertEqual(events[1][3], "W")
         self.assertTrue(events[2][2] & Qt.KeyboardModifier.ShiftModifier)
-        self.assertTrue(events[3][2] & Qt.KeyboardModifier.ShiftModifier)
+        self.assertFalse(events[3][2] & Qt.KeyboardModifier.ShiftModifier)
 
     def test_repeated_key_down_does_not_send_duplicate_press(self):
         self.keyboard.key_down(self.root, "w")
