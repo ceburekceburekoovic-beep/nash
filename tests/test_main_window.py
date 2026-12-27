@@ -9,14 +9,23 @@ except ImportError:
     QApplication = None
 
 if QApplication is not None:
+    from PySide6.QtCore import Qt
     from gui.main_window import NashMainWindow
 else:
+    Qt = None
     NashMainWindow = None
 
 
 class _FakeSignal:
-    def connect(self, _callback):
-        pass
+    def __init__(self):
+        self._callbacks = []
+
+    def connect(self, callback):
+        self._callbacks.append(callback)
+
+    def emit(self, *args):
+        for callback in tuple(self._callbacks):
+            callback(*args)
 
 
 @unittest.skipIf(QApplication is None, "PySide6 is not installed")
@@ -29,29 +38,43 @@ class MainWindowTests(unittest.TestCase):
         cls.app = existing or QApplication([])
 
     class FakeCoordinator:
-        is_paused = True
-        queued_count = 0
-        dropped_tick_count = 0
+        def __init__(self):
+            self.is_paused = True
+            self.queued_count = 0
+            self.dropped_tick_count = 0
 
     class FakeSession:
-        status_changed = _FakeSignal()
-        event_received = _FakeSignal()
-        tick_received = _FakeSignal()
-
         def __init__(self):
+            self.status_changed = _FakeSignal()
+            self.event_received = _FakeSignal()
+            self.tick_received = _FakeSignal()
             self.coordinator = MainWindowTests.FakeCoordinator()
             self.active_app_id = None
             self.shutdown_called = False
 
         def set_active_app(self, app_id):
+            if app_id == self.active_app_id:
+                return
             self.active_app_id = app_id
+            self.status_changed.emit()
 
         def set_enabled(self, enabled):
-            self.coordinator.is_paused = not enabled
+            paused = not enabled
+            if paused == self.coordinator.is_paused:
+                return False
+            self.coordinator.is_paused = paused
+            self.status_changed.emit()
             return True
 
         def shutdown(self):
             self.shutdown_called = True
+
+    def _find_app(self, window, app_id):
+        for index in range(window.app_list.count()):
+            item = window.app_list.item(index)
+            if item.data(Qt.ItemDataRole.UserRole) == app_id:
+                return item
+        self.fail(f"Application {app_id!r} was not found")
 
     def test_user_window_has_observation_tabs_and_nash_window_has_chat(self):
         session = self.FakeSession()
@@ -64,25 +87,63 @@ class MainWindowTests(unittest.TestCase):
         user_window.deleteLater()
         nash_window.deleteLater()
 
-    def test_selecting_application_updates_shared_session(self):
-        from PySide6.QtCore import Qt
-
+    def test_selecting_application_updates_both_windows(self):
         session = self.FakeSession()
-        window = NashMainWindow(session, "user")
-        for index in range(window.app_list.count()):
-            item = window.app_list.item(index)
-            if item.data(Qt.ItemDataRole.UserRole) == "chess":
-                window.app_list.setCurrentItem(item)
-                break
+        user_window = NashMainWindow(session, "user")
+        nash_window = NashMainWindow(session, "nash")
+
+        user_window.app_list.setCurrentItem(self._find_app(user_window, "chess"))
+
         self.assertEqual(session.active_app_id, "chess")
-        self.assertIn("Шахматы", window.active_app_label.text())
-        window.deleteLater()
+        for window in (user_window, nash_window):
+            self.assertEqual(window.active_app_label.text(), "Шахматы")
+            self.assertIn("Шахматы", window.workspace_placeholder.text())
+            self.assertEqual(
+                window.app_list.currentItem().data(Qt.ItemDataRole.UserRole),
+                "chess",
+            )
 
-    def test_close_shuts_down_shared_session(self):
+        user_window.deleteLater()
+        nash_window.deleteLater()
+
+    def test_clearing_application_updates_both_windows(self):
+        session = self.FakeSession()
+        user_window = NashMainWindow(session, "user")
+        nash_window = NashMainWindow(session, "nash")
+        user_window.app_list.setCurrentItem(self._find_app(user_window, "chess"))
+
+        user_window._clear_active_app()
+
+        self.assertIsNone(session.active_app_id)
+        for window in (user_window, nash_window):
+            self.assertEqual(window.active_app_label.text(), "Рабочая область")
+            self.assertIsNone(window.app_list.currentItem())
+
+        user_window.deleteLater()
+        nash_window.deleteLater()
+
+    def test_closing_one_window_keeps_shared_session_for_other(self):
+        session = self.FakeSession()
+        user_window = NashMainWindow(session, "user")
+        nash_window = NashMainWindow(session, "nash")
+
+        user_window.close()
+
+        self.assertFalse(session.shutdown_called)
+        nash_window.app_list.setCurrentItem(self._find_app(nash_window, "chess"))
+        self.assertEqual(session.active_app_id, "chess")
+        self.assertEqual(nash_window.active_app_label.text(), "Шахматы")
+
+        nash_window.deleteLater()
+
+    def test_window_close_does_not_directly_shutdown_session(self):
         session = self.FakeSession()
         window = NashMainWindow(session, "user")
+
         window.close()
-        self.assertTrue(session.shutdown_called)
+
+        self.assertFalse(session.shutdown_called)
+        window.deleteLater()
 
 
 if __name__ == "__main__":
