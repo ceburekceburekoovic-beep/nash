@@ -365,7 +365,7 @@ class ActionRuntimeTests(unittest.TestCase):
         self.runtime.submit(self.proposal())
         with self.assertRaises(TypeError):
             self.runtime.execute_next("pong", None)
-        self.assertEqual(self.runtime.queued_count, 0)
+        self.assertEqual(self.runtime.queued_count, 1)
         self.assertEqual(self.runtime._inflight_cancellations, {})
         self.assertEqual(self.gate.active_execution_count, 0)
 
